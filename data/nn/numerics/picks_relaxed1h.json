@@ -1,0 +1,57 @@
+{
+ "adam": {
+  "edge": null,
+  "extensions": 2,
+  "grid": [
+   0.1,
+   0.3333333333,
+   1.0,
+   3.0,
+   10.0,
+   30.0,
+   100.0
+  ],
+  "mult": 30.0,
+  "screen_median": 0.0028924
+ },
+ "gd": {
+  "edge": null,
+  "extensions": 0,
+  "grid": [
+   0.1,
+   0.3333333333,
+   1.0,
+   3.0,
+   10.0
+  ],
+  "mult": 3.0,
+  "screen_median": 0.008699465
+ },
+ "momentum": {
+  "edge": null,
+  "extensions": 1,
+  "grid": [
+   0.1,
+   0.3333333333,
+   1.0,
+   3.0,
+   10.0,
+   30.0
+  ],
+  "mult": 10.0,
+  "screen_median": 0.0120415
+ },
+ "rmsprop": {
+  "edge": null,
+  "extensions": 0,
+  "grid": [
+   0.1,
+   0.3333333333,
+   1.0,
+   3.0,
+   10.0
+  ],
+  "mult": 1.0,
+  "screen_median": 0.00628534
+ }
+}

@@ -1,0 +1,326 @@
+{
+ "n25|capwall|16": {
+  "ctx": "n25",
+  "N": 25,
+  "k": 5,
+  "P": 16,
+  "arm": "capwall",
+  "pick": {
+   "omega": 1.5,
+   "c": 0.49
+  },
+  "done": true,
+  "edge": [
+   [
+    "c",
+    1
+   ]
+  ],
+  "extended": {
+   "c": [
+    0.49
+   ]
+  },
+  "examined": [
+   {
+    "cell": {
+     "omega": 1.5,
+     "c": 0.49
+    },
+    "mean": 0.984,
+    "valid": true,
+    "changed": 0
+   }
+  ],
+  "n_cells": 42
+ },
+ "n25|capwall|32": {
+  "ctx": "n25",
+  "N": 25,
+  "k": 5,
+  "P": 32,
+  "arm": "capwall",
+  "pick": {
+   "omega": 6.0,
+   "c": 0.2
+  },
+  "done": true,
+  "edge": [],
+  "extended": {
+   "c": [
+    0.15
+   ],
+   "omega": [
+    8.57143
+   ]
+  },
+  "examined": [
+   {
+    "cell": {
+     "omega": 6.0,
+     "c": 0.2
+    },
+    "mean": 0.9560000000000001,
+    "valid": true,
+    "changed": 2
+   }
+  ],
+  "n_cells": 48
+ },
+ "n25|capwall|64": {
+  "ctx": "n25",
+  "N": 25,
+  "k": 5,
+  "P": 64,
+  "arm": "capwall",
+  "pick": {
+   "omega": 6.0,
+   "c": 0.15
+  },
+  "done": true,
+  "edge": [
+   [
+    "omega",
+    1
+   ],
+   [
+    "c",
+    -1
+   ]
+  ],
+  "extended": {
+   "c": [
+    0.49,
+    0.15
+   ],
+   "omega": [
+    0.535714
+   ]
+  },
+  "examined": [
+   {
+    "cell": {
+     "omega": 6.0,
+     "c": 0.2
+    },
+    "mean": 0.9179999999999999,
+    "valid": false,
+    "changed": 7
+   },
+   {
+    "cell": {
+     "omega": 6.0,
+     "c": 0.15
+    },
+    "mean": 0.916,
+    "valid": true,
+    "changed": 5
+   }
+  ],
+  "n_cells": 56
+ },
+ "n25|capwall|128": {
+  "ctx": "n25",
+  "N": 25,
+  "k": 5,
+  "P": 128,
+  "arm": "capwall",
+  "pick": {
+   "omega": 0.75,
+   "c": 0.49
+  },
+  "done": true,
+  "edge": [
+   [
+    "c",
+    1
+   ]
+  ],
+  "extended": {
+   "c": [
+    0.49
+   ],
+   "omega": [
+    0.535714
+   ]
+  },
+  "examined": [
+   {
+    "cell": {
+     "omega": 4.2,
+     "c": 0.2
+    },
+    "mean": 0.796,
+    "valid": false,
+    "changed": 7
+   },
+   {
+    "cell": {
+     "omega": 6.0,
+     "c": 0.2
+    },
+    "mean": 0.792,
+    "valid": false,
+    "changed": 13
+   },
+   {
+    "cell": {
+     "omega": 0.75,
+     "c": 0.49
+    },
+    "mean": 0.776,
+    "valid": true,
+    "changed": 5
+   }
+  ],
+  "n_cells": 48
+ },
+ "n25|capwall|256": {
+  "ctx": "n25",
+  "N": 25,
+  "k": 5,
+  "P": 256,
+  "arm": "capwall",
+  "pick": {
+   "omega": 0.75,
+   "c": 0.3
+  },
+  "done": true,
+  "edge": [],
+  "extended": {
+   "omega": [
+    0.535714
+   ]
+  },
+  "examined": [
+   {
+    "cell": {
+     "omega": 0.535714,
+     "c": 0.35
+    },
+    "mean": 0.6799999999999999,
+    "valid": false,
+    "changed": 7
+   },
+   {
+    "cell": {
+     "omega": 0.535714,
+     "c": 0.42
+    },
+    "mean": 0.678,
+    "valid": false,
+    "changed": 8
+   },
+   {
+    "cell": {
+     "omega": 0.75,
+     "c": 0.42
+    },
+    "mean": 0.678,
+    "valid": false,
+    "changed": 8
+   },
+   {
+    "cell": {
+     "omega": 0.75,
+     "c": 0.35
+    },
+    "mean": 0.6759999999999999,
+    "valid": false,
+    "changed": 7
+   },
+   {
+    "cell": {
+     "omega": 0.535714,
+     "c": 0.3
+    },
+    "mean": 0.67,
+    "valid": false,
+    "changed": 6
+   },
+   {
+    "cell": {
+     "omega": 0.75,
+     "c": 0.3
+    },
+    "mean": 0.6599999999999999,
+    "valid": true,
+    "changed": 5
+   }
+  ],
+  "n_cells": 40
+ },
+ "n25|capwall|512": {
+  "ctx": "n25",
+  "N": 25,
+  "k": 5,
+  "P": 512,
+  "arm": "capwall",
+  "pick": {
+   "omega": 0.535714,
+   "c": 0.25
+  },
+  "done": true,
+  "edge": [
+   [
+    "omega",
+    -1
+   ]
+  ],
+  "extended": {
+   "omega": [
+    0.535714
+   ]
+  },
+  "examined": [
+   {
+    "cell": {
+     "omega": 0.535714,
+     "c": 0.25
+    },
+    "mean": 0.52,
+    "valid": true,
+    "changed": 3
+   }
+  ],
+  "n_cells": 40
+ },
+ "n25|capwall|1024": {
+  "ctx": "n25",
+  "N": 25,
+  "k": 5,
+  "P": 1024,
+  "arm": "capwall",
+  "pick": {
+   "omega": 0.535714,
+   "c": 0.2
+  },
+  "done": true,
+  "edge": [
+   [
+    "omega",
+    -1
+   ]
+  ],
+  "extended": {
+   "c": [
+    0.15
+   ],
+   "omega": [
+    0.535714
+   ]
+  },
+  "examined": [
+   {
+    "cell": {
+     "omega": 0.535714,
+     "c": 0.2
+    },
+    "mean": 0.268,
+    "valid": true,
+    "changed": 1
+   }
+  ],
+  "n_cells": 48
+ }
+}

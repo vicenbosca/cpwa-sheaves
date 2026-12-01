@@ -1,0 +1,19 @@
+{
+ "selection.jsonl.gz": {
+  "source": "experiments/fixed_stalk/out/probe*.jsonl",
+  "records": 330,
+  "filter": "P 128, the candidates_P128.json cells, rank and screen draws, heat, lr x1, no anneal, 5 flips",
+  "sha256": "06c0481553721018cd697de1bace26b8f7741b9bf58f0895ce2076a883842d68"
+ },
+ "heldout.jsonl.gz": {
+  "source": "experiments/fixed_stalk/out/probe*.jsonl",
+  "records": 390,
+  "filter": "the single setting, held-out draws 59200-59229, every P, heat, lr x1, no anneal, 5 flips",
+  "sha256": "a03b746b8fc57938878dc23bac4d765d629530d7f99963ef3d5920ffcfba5eb1"
+ },
+ "candidates.json": {
+  "source": "experiments/fixed_stalk/out/candidates_P128.json",
+  "cells": 45,
+  "sha256": "16b66096ea69c8485403815722f1b5f1b86423ff5ee8353dcc7f31a0e261bc3a"
+ }
+}

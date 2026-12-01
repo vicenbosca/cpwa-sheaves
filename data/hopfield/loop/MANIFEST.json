@@ -1,0 +1,18 @@
+{
+ "heldout.jsonl.gz": {
+  "filter": "gate gain, stage heldout, split per draw",
+  "records": 30,
+  "sha256": "d868b074cef3a1ac390132a031a9bff0c4afcae849f7fcf976802e100b16f24a",
+  "sources": {
+   "experiments/hopfield_results_paper/appendix_e4/out/kvheat.jsonl": "e2bd060d2581a7f5abb23a680011b89a3e6d140b62722d6dee1eb1cfda64edef"
+  }
+ },
+ "select.jsonl.gz": {
+  "filter": "gate gain, stage select, re-keyed",
+  "records": 102,
+  "sha256": "9da53452f129372f69c601820794b80ee501585c50d48bae598611fa680e8af3",
+  "sources": {
+   "experiments/hopfield_results_paper/appendix_e4/out/kvheat.jsonl": "e2bd060d2581a7f5abb23a680011b89a3e6d140b62722d6dee1eb1cfda64edef"
+  }
+ }
+}

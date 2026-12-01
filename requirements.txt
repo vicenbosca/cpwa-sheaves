@@ -1,0 +1,10 @@
+# The versions the records were produced with. Install PyTorch first, from the CPU index:
+#   pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
+numpy==2.5.1
+matplotlib==3.11.1
+pillow==12.3.0
+pytest==9.1.1
+jupyter==1.1.1
+nbconvert==7.17.1
+nbformat==5.10.4
+ipykernel==7.3.0

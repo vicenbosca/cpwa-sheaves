@@ -1,0 +1,44 @@
+{
+ "filter": "exactly the records read by replaying support.nn.beyond's control, search, adam_control and table on the v4 records; fields kept: key, arc, arch, dims, seed, steps, every, arm, optimizer, stalk, map_lr, lr, status, error, train, test, score, baseline, stop, acc, seconds; plus train_curve for blobs records",
+ "limits": "beyond_output/limits.json, the eighteen reported networks",
+ "outputs": {
+  "blobs.jsonl.gz": {
+   "records": 1062,
+   "sha256": "46d2ef30bd566e90e2fe6ecd932e7bd39cf7a46ffe46788e2389f7818d0c6677"
+  },
+  "boundaries_multiclass.npz": {
+   "sha256": "6415adb7b8912120e9375d70861343e01bd62606ec4148a9e19b42caf355abec"
+  },
+  "depth.jsonl.gz": {
+   "records": 1635,
+   "sha256": "410dc343744648da4ef9d0bba53eb7254740f0f4fcf7fc24faac05b42aab2ea5"
+  },
+  "limits.json": {
+   "sha256": "3486f037c8d5fc5b713bfd7cbd6e2bf941167812f6d5f1586171a55ccb5440db"
+  },
+  "picks.json": {
+   "sha256": "1da3a5f6a6c09ced61013d3477c03486f8339538d4d22dce70e83912bc6a981a"
+  },
+  "saddle.jsonl.gz": {
+   "records": 474,
+   "sha256": "a4b505b8121236c0e77f076e7aad6fa0e14073ffcc0b6a1445448400ca608696"
+  },
+  "variants.jsonl.gz": {
+   "records": 789,
+   "sha256": "df1da0c1651c2107e2af78786226b8703817d6ebe2484b33d929c5a9cc00f377"
+  }
+ },
+ "picks": "beyond_output/picks.json rank control ladders, screen control picks and tune states, and adam_control.json; the replay reproduces them exactly",
+ "sources": {
+  "experiments/appendix_d/out/adam_control.json": "1c8cf9c8559f745e42e1e406656f2b5db478e0c107a1c58e6c12655ac38af85c",
+  "experiments/appendix_d/out/adam_control.jsonl": "04520748d60624461ed719764dbc5d1a94fca7af471780a77a73d1b7b0c62f27",
+  "experiments/appendix_d/out/protocol_picks/data/boundaries_multiclass.npz": "6415adb7b8912120e9375d70861343e01bd62606ec4148a9e19b42caf355abec",
+  "experiments/beyond_output/blobs.jsonl": "3fe3b1e941eb141fff42a3fa7b092d4510eed414cdcbfa52d44256ac10249006",
+  "experiments/beyond_output/depth.jsonl": "fd5ed06c111f5b7b83c1adf2301c2d542389ff8571db84c4fab70b8877ecc5fb",
+  "experiments/beyond_output/limits.json": "e2a8de32c655b829182fb74999a84cd9060edd09e2ff6c0f48596bead3a3cb99",
+  "experiments/beyond_output/picks.json": "4fe4d733c64e96c52b57e61a556e0ccde5320379d3ed7cfc7102eab870001ddb",
+  "experiments/beyond_output/saddle.jsonl": "2b729d71394a20116a1b25172708b6be412f54f2d896093da2fd16c6cddc9fb0",
+  "experiments/beyond_output/variants.jsonl": "f0e8d557c8979ed896ecb305283682f0e4d07f18d7a95c72092f50a647310516"
+ },
+ "written_by": "hopfield_sheaf_v4/experiments/paper_export/nn_beyond.py"
+}

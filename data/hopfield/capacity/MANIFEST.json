@@ -1,0 +1,42 @@
+{
+ "select.jsonl.gz": {
+  "source": "experiments/hopfield_capacity_paper/out/select.jsonl",
+  "records": 2190,
+  "filter": "N 25, 5 flips, capwall, P 16-1024",
+  "sha256": "c8fc011e087537d1faa25d74451de8545f9249ccdf9d29e83ae79bc6851069b9"
+ },
+ "heldout.jsonl.gz": {
+  "source": "experiments/hopfield_capacity_paper/out/heldout.jsonl + out/cues/*.npz",
+  "records": 210,
+  "filter": "N 25, 5 flips, capwall, P 16-1024; per-cue arrays under 'cues'",
+  "sha256": "d6a5be6a9994d6451e78ab5844a0960e359120a303bff563a5eb592b07107012"
+ },
+ "baselines.jsonl.gz": {
+  "source": "experiments/hopfield_capacity_paper/out/baselines.jsonl",
+  "records": 420,
+  "filter": "v2 records",
+  "sha256": "5bc27a852859aa8b272bd5d11e5db3a1033231491e0c6f599aa170944f2c3f2b"
+ },
+ "traj.jsonl.gz": {
+  "source": "experiments/hopfield_capacity_paper/out/traj.jsonl",
+  "records": 12,
+  "sha256": "68f9b83d608b8e7d3c2e3e020ca83d83655a92e7109bef3efb29970f0700b40e"
+ },
+ "hull.json": {
+  "source": "experiments/hopfield_capacity_paper/out/hull.json",
+  "sha256": "f78368b722765f81c80fa3e06050b3bcdfd3c6d5fa4bd485a16af27b696e4e63"
+ },
+ "picks.json": {
+  "source": "experiments/hopfield_capacity_paper/out/picks.json",
+  "filter": "n25|capwall entries",
+  "sha256": "9f6a00fcfe726fa38b3e4120551be261b6b080f3784349feed40c053a527e11a"
+ },
+ "summary.json": {
+  "source": "written by scripts/hopfield_capacity.py summary from the records here; equal to v4's for the capwall N = 25 rows",
+  "sha256": "4008788bd0fec47b19715128e6e0b0746f48f463038c8cc4347d40f136d48f73"
+ },
+ "baselines_summary.json": {
+  "source": "written by scripts/hopfield_capacity.py summary from the records here; equal to v4's for the capwall N = 25 rows",
+  "sha256": "e1734b0dc12cf97bf91208999ffc0b5978f52d5bdebaa7ac61c241c3fb12dd54"
+ }
+}

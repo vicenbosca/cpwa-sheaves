@@ -1,0 +1,16 @@
+{
+ "selection.jsonl.gz": {
+  "source": "experiments/hopfield_results_paper/pick_heatflow/out/heat.jsonl",
+  "source_sha256": "f55f18ce6406fec9418eae06d7f7c52733c0e049de51fae2b6e2a00f221ca1c2",
+  "records": 1065,
+  "sha256": "bae6d16673a79e5f3ed371a941f4ffcc5b7888f68d69e8de70274159666ae77a",
+  "filter": "all records; dropped seconds, proto (all 'heat'), phase1 (all gd 0.02 x 2000)"
+ },
+ "heldout.jsonl.gz": {
+  "source": "experiments/hopfield_results_paper/out/results.json [per_draw]",
+  "source_sha256": "b23278cacc3b4e4fa53604fb7c4a81e8c691e2ac6cff7d0069644b0041ab2a03",
+  "records": 30,
+  "sha256": "c8088bca5f56e6d52af2931f77ad7797e35325d4dd1da1d6fa0f410aa1e67ae7",
+  "filter": "per_draw records, key added, the heavy-momentum block r5 dropped"
+ }
+}

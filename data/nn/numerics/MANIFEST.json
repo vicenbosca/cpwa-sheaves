@@ -1,0 +1,54 @@
+{
+ "gap.jsonl.gz": {
+  "filter": "rows of the metrics ['W2_sq', 'balance', 'energy', 'gap', 'gap_Ak', 'lam_max', 'ratio'] at every checkpoint",
+  "records": 40,
+  "sha256": "d325ca7da278889006ec1b8fa893b703ec7e82109ebaa7aa5a05892ba9985442",
+  "source": "experiments/appendix_d/out/relaxation_gap/runs.jsonl"
+ },
+ "lagnorms1h.jsonl.gz": {
+  "filter": "rows W2_sq at k = 10000 and 20000",
+  "records": 120,
+  "sha256": "b6c3bcd773d902d681142cd764bf2723204c5887efaa4b12a35474d463321dda",
+  "source": "experiments/appendix_d/out/relaxed_vs_lagged/lagged_norms.jsonl"
+ },
+ "norms2h.jsonl.gz": {
+  "filter": "rows W2_sq, W3_sq at k = 10000 and 20000",
+  "records": 20,
+  "sha256": "2d817c75922db11665123018c8283a3070a9da1cc4151f86a40ee782909feb65",
+  "source": "experiments/appendix_d/out/relaxation_gap/norms_2h.jsonl"
+ },
+ "picks_relaxed1h.json": {
+  "filter": "selection fields",
+  "sha256": "3ad03fc0a01125c51a5fa910aa6297b274eff5164f6d0743928be454581c8672",
+  "source": "experiments/appendix_d/out/relaxed_vs_lagged/picks.json"
+ },
+ "picks_relaxed2h.json": {
+  "filter": "selection fields",
+  "sha256": "ef247c971f6be44361adc98ff004eeb462bb3265dae0ccc976abf687adc124eb",
+  "source": "experiments/appendix_d/out/relaxed2h/picks.json"
+ },
+ "reference.jsonl.gz": {
+  "filter": "regression, the shipped cell of each sheaf method, held-out seeds 200-229; fields key/status/score/train/test/baseline",
+  "records": 240,
+  "sha256": "0f5ba83194f6edae187c243663eb6e9a3762b62012b1f3adf41881458c39e809",
+  "source": "sweep_output/regression.jsonl"
+ },
+ "relaxed1h.jsonl.gz": {
+  "filter": "every run's outcome; report runs (seeds 200-229 at the pick) also carry W2_sq at k = 10000/20000, the unit states at those steps and, for gd and momentum, the maps at those steps; the test curve at seed 200",
+  "records": 906,
+  "sha256": "3a7f7ac3022de0b8801f71bc3d5a4856a28cf7020133ffc12debfad5c80a4503",
+  "source": "experiments/appendix_d/out/relaxed_vs_lagged/{relaxed,svd_dw2,units_test}.jsonl"
+ },
+ "relaxed2h.jsonl.gz": {
+  "filter": "every run's outcome (key without the solver-check flag); report runs also carry W2_sq/W3_sq and the output-layer unit states at k = 10000/20000 and the solver statistics; the test curve at seed 200",
+  "records": 867,
+  "sha256": "446228ad4dbe0f09fa607db660bd581e48b896ab56907d70f55406574e8faa4c",
+  "source": "experiments/appendix_d/out/relaxed2h/relaxed2h.jsonl"
+ },
+ "variants.jsonl.gz": {
+  "filter": "every record; the test curve kept at seed 200 only",
+  "records": 300,
+  "sha256": "a8bab35b951278d543c71aaa759dbc89bcb6e5187c3855eb463a9353ecb46492",
+  "source": "experiments/appendix_d/out/runs.jsonl"
+ }
+}

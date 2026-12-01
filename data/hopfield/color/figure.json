@@ -1,0 +1,166 @@
+[
+ {
+  "library": "mnist14",
+  "family": "gaussian",
+  "level": 3.2,
+  "pattern": 0,
+  "cue_index": 0,
+  "chosen_by_outcome": true,
+  "cell": [
+   0.8,
+   0.35,
+   10.0,
+   false
+  ],
+  "exact": true,
+  "max_pixel_error": 0.00413868652315319,
+  "phase2_steps": 30800,
+  "code_after_phase1": [
+   1.023,
+   -0.001,
+   -0.001,
+   -0.001,
+   0.011,
+   0.009,
+   -0.006,
+   -0.004,
+   -0.013,
+   0.001
+  ],
+  "code_end": [
+   0.999,
+   -0.0,
+   -0.0,
+   -0.0,
+   0.0,
+   -0.0,
+   0.0,
+   -0.0,
+   -0.0,
+   -0.0
+  ]
+ },
+ {
+  "library": "mnist14",
+  "family": "erase",
+  "level": 0.7,
+  "pattern": 7,
+  "cue_index": 70,
+  "chosen_by_outcome": false,
+  "cell": [
+   0.0005,
+   0.2,
+   10.0,
+   false
+  ],
+  "exact": true,
+  "max_pixel_error": 0.00016177703200670468,
+  "phase2_steps": 88000,
+  "code_after_phase1": [
+   -0.021,
+   -0.008,
+   0.039,
+   -0.005,
+   -0.001,
+   -0.014,
+   0.092,
+   0.252,
+   -0.014,
+   0.013
+  ],
+  "code_end": [
+   0.0,
+   -0.0,
+   -0.0,
+   0.0,
+   0.0,
+   -0.0,
+   -0.0,
+   1.0,
+   -0.0,
+   0.0
+  ]
+ },
+ {
+  "library": "cifar16",
+  "family": "gaussian",
+  "level": 3.2,
+  "pattern": 7,
+  "cue_index": 70,
+  "chosen_by_outcome": false,
+  "cell": [
+   0.05,
+   0.5,
+   10.0,
+   false
+  ],
+  "exact": true,
+  "max_pixel_error": 0.0033467028360012474,
+  "phase2_steps": 17600,
+  "code_after_phase1": [
+   0.007,
+   0.421,
+   -0.042,
+   -0.037,
+   0.095,
+   -0.007,
+   0.005,
+   0.712,
+   -0.068,
+   0.01
+  ],
+  "code_end": [
+   0.0,
+   -0.0,
+   0.0,
+   0.0,
+   0.0,
+   -0.0,
+   0.0,
+   0.997,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "library": "cifar16",
+  "family": "erase",
+  "level": 0.7,
+  "pattern": 3,
+  "cue_index": 30,
+  "chosen_by_outcome": false,
+  "cell": [
+   0.0005,
+   0.2,
+   10.0,
+   false
+  ],
+  "exact": true,
+  "max_pixel_error": 0.000131828126758049,
+  "phase2_steps": 88000,
+  "code_after_phase1": [
+   0.049,
+   -0.001,
+   0.01,
+   0.345,
+   0.05,
+   0.007,
+   -0.005,
+   -0.007,
+   0.012,
+   -0.017
+  ],
+  "code_end": [
+   -0.0,
+   0.0,
+   0.0,
+   1.0,
+   -0.0,
+   0.0,
+   0.0,
+   -0.0,
+   0.0,
+   -0.0
+  ]
+ }
+]
