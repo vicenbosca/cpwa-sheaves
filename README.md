@@ -97,7 +97,7 @@ Every script runs from the repository root and takes stages:
 | App. A: tab:trap-optimizers, Δt/4 and Δt/10 | `scripts/trap.py` | 7 min | same |
 | App. D.1-D.3: tab:nn-hyper, tab:nn-results, fig:nn-regression, fig:nn-bands, fig:nn-boundaries | `scripts/nn_sweep.py` | 3 min | 38 CPU-h |
 | App. D.2: bias correction, update order, relaxation gap, relaxed runs | `scripts/nn_numerics.py` | 3 min | 94 CPU-h |
-| App. D.4: tab:nn-beyond | `scripts/nn_beyond.py` | 1 min | 73 CPU-h |
+| App. D.4: tab:nn-beyond | `scripts/nn_beyond.py` | 1.5 min | 75 CPU-h |
 | ssec:hopfield and App. E.2: the choice of omega and c, held-out recall, the quoted numbers | `scripts/hopfield_digits.py` | 15 s | 0.6 CPU-h |
 | main text tab:hopfield-dynamics; App. E.3: tab:hopfield-steps, tab:hopfield-phase-grid | `scripts/hopfield_dynamics.py` | 1.5 min | 5.2 CPU-h |
 | App. E.4: fig:hopfield-capacity, the convex-hull condition | `scripts/hopfield_capacity.py` | 10 s | 12.5 CPU-h |
@@ -130,3 +130,7 @@ script sets it). The trap and two-pattern figures in the paper were rendered wit
 figures and selection replays read, with a `MANIFEST.json` per directory (file hashes and the
 filter applied). The MNIST and CIFAR-10 test sets used by `scripts/hopfield_color.py` are
 downloaded on first use into `data/raw/` and checked against their published MD5 sums.
+
+## License
+
+MIT; see `LICENSE`.

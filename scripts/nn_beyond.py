@@ -6,9 +6,8 @@
 Selection and measurement (each writes into out/nn_beyond/, resumable):
 
     limits        the stability limit 2 / lambda_max of every network     (~1 min)
-    control       the regression controls: rank band, anchor probes, screen  (~6 CPU-h)
+    control       backpropagation's Adam step for every network, grown to interior (~9 CPU-h)
     search        the joint (eta_A, eta) of every network, grown to interior (~60 CPU-h)
-    adam-control  the classification controls, Adam only                   (~0.3 CPU-h)
     report        joint pick and control on the 12 held-out seeds           (~7 CPU-h)
 
 CPU-hours are the recorded run times of the shipped records, summed; one torch thread per
@@ -44,7 +43,6 @@ from support.nn import beyond as B  # noqa: E402
 
 DATA = ROOT / "data" / "nn" / "beyond"
 OUT = ROOT / "out" / "nn_beyond"
-REGRESSION_ARCS = ("depth", "variants", "saddle")
 COMPARED = ("status", "train", "test", "score", "baseline", "stop", "acc")
 
 
@@ -86,17 +84,13 @@ def stage_limits(args):
 
 def stage_control(args):
     rec = _records(args.workers)
-    _save("picks.json", {"control": {arc: B.control(rec, arc) for arc in REGRESSION_ARCS}})
+    _save("picks.json", {"control": {arc: B.control(rec, arc) for arc in B.ARCS}})
 
 
 def stage_search(args):
     rec, limits = _records(args.workers), _load("limits.json")
     _save("picks.json", {"tune": {arc: B.search(rec, arc, B.ARCS[arc]["archs"], limits)
                                   for arc in B.ARCS}})
-
-
-def stage_adam_control(args):
-    _save("picks.json", {"adam_control": B.adam_control(_records(args.workers))})
 
 
 def stage_report(args):
@@ -157,10 +151,9 @@ def replay(folder, quiet=True):
     rec = B.Records(read=[folder], quiet=quiet)
     stored = B.load_json(folder / "picks.json")
     limits = B.load_json(folder / "limits.json")
-    derived = {"control": {arc: B.control(rec, arc) for arc in REGRESSION_ARCS},
+    derived = {"control": {arc: B.control(rec, arc) for arc in B.ARCS},
                "tune": {arc: B.search(rec, arc, B.ARCS[arc]["archs"], limits)
-                        for arc in B.ARCS},
-               "adam_control": B.adam_control(rec)}
+                        for arc in B.ARCS}}
     return derived, stored
 
 
@@ -170,23 +163,14 @@ def compare_picks(derived, stored):
     for arc, rows in stored["control"].items():
         for a, want in rows.items():
             got = derived["control"][arc].get(a)
-            if a == "_anchor":
-                if got != want:
-                    bad.append((f"control/{arc}/_anchor", got, want))
-                continue
-            for f in ("ladder", "chosen", "source"):
-                if got is None or got.get(f) != want.get(f):
-                    bad.append((f"control/{arc}/{a}/{f}", got and got.get(f), want.get(f)))
+            if got is None or any(got[f] != want[f] for f in ("chosen", "candidates", "grid",
+                                                             "interior", "rounds")):
+                bad.append((f"control/{arc}/{a}", got, want))
     for arc, rows in stored["tune"].items():
         for a, want in rows.items():
             got = derived["tune"][arc].get(a)
             if got != want:
                 bad.append((f"tune/{arc}/{a}", got, want))
-    for a, want in stored["adam_control"].items():
-        got = derived["adam_control"].get(a)
-        if got is None or any(got[f] != want[f] for f in ("chosen", "candidates", "grid",
-                                                         "interior", "rounds")):
-            bad.append((f"adam_control/{a}", got, want))
     return bad
 
 
@@ -251,6 +235,7 @@ def stage_fields(args):
 
 # --------------------------------------------------------------------------- check
 
+# [2,10,1]'s control (Adam 0.03 at seed 5200) is a run of controls_unified.jsonl.gz
 CHECK_ROWS = (("depth", "W10"), ("saddle", "2H"), ("blobs", "C4_1H"))
 CHECK_LIMITS = ("depth|W10", "blobs|C4_1H")
 
@@ -298,7 +283,7 @@ def stage_check(args):
 
 
 STAGES = {"limits": stage_limits, "control": stage_control, "search": stage_search,
-          "adam-control": stage_adam_control, "report": stage_report,
+          "report": stage_report,
           "table": stage_table, "replay": stage_replay, "fields": stage_fields,
           "check": stage_check}
 

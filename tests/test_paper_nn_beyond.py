@@ -14,7 +14,8 @@ from support.nn import beyond as B  # noqa: E402
 DATA = ROOT / "data" / "nn" / "beyond"
 
 # The table as printed: eta_A, eta (x 1e-3), joint, backprop (x 1e-3), ratio, and which
-# of the two entries is bold (the winner of a resolved comparison, else both).
+# of the two entries is bold (the winner of a resolved comparison, else both). The two
+# rows of RESELECTED replace it where every control is chosen by the one protocol.
 PRINTED = {
     "1H25": ("0.68", "1", "3.12", "3.30", "1.19", True, True),
     "D2": ("0.51", "0.3", "3.85", "3.09", "1.57", True, True),
@@ -35,6 +36,13 @@ PRINTED = {
     "C4_1H": ("0.54", "3", "277", "280", "0.980", True, True),
     "C4_2H": ("0.49", "1", "299", "298", "0.991", True, True),
 }
+# Controls chosen by the one selection protocol; the printed table has backprop 38.8 and
+# 14.1, ratios 1.25 and 1.66, both resolved for backprop.
+RESELECTED = {
+    "W5": ("0.16", "3", "68.5", "52.1", "1.22", True, True),
+    "W10": ("0.60", "1", "24.5", "18.7", "1.34", True, True),
+}
+TABLE = PRINTED | RESELECTED
 
 
 def prints_as(printed, value):
@@ -50,9 +58,9 @@ def rows():
 
 
 def test_every_printed_entry(rows):
-    assert [r["arch"] for r in rows] == list(PRINTED)
+    assert [r["arch"] for r in rows] == list(TABLE)
     for r in rows:
-        eta_A, eta, joint, bp, ratio, bold_j, bold_b = PRINTED[r["arch"]]
+        eta_A, eta, joint, bp, ratio, bold_j, bold_b = TABLE[r["arch"]]
         assert prints_as(eta_A, r["eta_A"]), r["arch"]
         assert prints_as(eta, r["eta"] * 1e3), r["arch"]
         assert prints_as(joint, r["joint"] * 1e3), r["arch"]
@@ -63,15 +71,21 @@ def test_every_printed_entry(rows):
 
 
 def test_text_of_d4(rows):
-    """Backprop wins at widths 5-100, at d = 5 and at 1200 points; the saddle's ratio is
-    the largest, 3.19; joint diffusion wins at [2,25,3]; nothing at depth 1-4 resolves."""
+    """Backprop wins at widths 50 and 100, at d = 5 and at 1200 points, and on the saddle,
+    whose ratio is the largest, 3.19; joint diffusion wins at [2,25,3]; nothing else
+    resolves, depth 1-4 and widths 5 and 10 included."""
     won = {r["arch"]: r["bold"] for r in rows if r["verdict"] == "RESOLVED"}
-    assert won == {"W5": (False, True), "W10": (False, True), "W50": (False, True),
-                   "W100": (False, True), "I5": (False, True), "M1200": (False, True),
-                   "1H30": (False, True), "2H": (False, True), "C3_1H": (True, False)}
+    assert won == {"W50": (False, True), "W100": (False, True), "I5": (False, True),
+                   "M1200": (False, True), "1H30": (False, True), "2H": (False, True),
+                   "C3_1H": (True, False)}
     assert max(rows, key=lambda r: r["ratio"])["arch"] == "1H30"
 
 
 def test_every_selection_replays_from_the_records():
     derived, stored = S.replay(DATA)
     assert S.compare_picks(derived, stored) == []
+
+
+def test_every_control_is_interior():
+    picks = B.load_json(DATA / "picks.json")["control"]
+    assert all(p["interior"] for rows in picks.values() for p in rows.values())

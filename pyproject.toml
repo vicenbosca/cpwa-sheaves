@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "cpwa-sheaves"
 version = "1.0.0"
 description = "CPWA cellular sheaves: heat flow and optimizer dynamics, layered sheaves trained by joint diffusion, and sheaf associative memories -- the code behind the paper."
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = ["torch", "numpy"]
 
 [project.optional-dependencies]

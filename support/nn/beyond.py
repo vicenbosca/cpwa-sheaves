@@ -25,7 +25,8 @@ training inputs, the maximum over them, and the median over twelve initializatio
 (seeds 5300-5311). eta_A = round(fraction x limit, 8).
 
 SELECTING eta_A AND eta (`search`). Start from the fractions COARSE_FRAC (plus STALK_FRAC
-for the networks in an arc's `grid`) and the map steps MAP_ABS. Each round: every cell on
+for the networks in an arc's `grid`, which an earlier, coarser search had already covered
+with them) and the map steps MAP_ABS. Each round: every cell on
 the rank band, ranked by median score among cells usable on all 3 seeds; the best LADDER
 on the screen band and the health seeds. A cell passes the screen when no run is unusable
 (failed or collapsed), all 12 are recorded, none of the health runs is unusable, and, on
@@ -35,17 +36,13 @@ then the lowest screen median, ladder position breaking ties. If the winner sits
 edge of either axis, that axis is extended by the next value of FRAC_LADDER / MAP_LADDER
 and the round repeats, at most MAX_ROUNDS times. A pick is settled when interior on both.
 
-SELECTING THE CONTROL (regression, `control`). The networks in an arc's `grid` search
-Adam's step over CONTROL_LR on the rank band, keep the best LADDER, and screen them as
-above. Every other network searches only the anchor -- the best rank-band rate of the
-arc's first grid network -- and its neighbours on CONTROL_LR, escalating to the whole of
-CONTROL_LR when the winner sits on that three-rate window's edge; it uses the head of its
-rank-band ladder, without a screen. The anchor of `variants` is [2,30,2] (two outputs:
-the paraboloid and the saddle), a network not otherwise reported.
-
-SELECTING THE CONTROL (classification, `adam_control`). Every Adam step of CONTROL_LR on
-the rank band, the best LADDER screened as above; a pick at the edge of the searched
-rates extends them by the next value of LR_LADDER, at most MAX_ROUNDS times.
+SELECTING THE CONTROL (`control`), the same for every network. Backpropagation with Adam
+(betas 0.9, 0.999); only the step is searched. Every step of CONTROL_LR on the rank band,
+ranked by median score among steps usable on all 3 seeds; the best LADDER screened as
+above (on regression, every passing step counts as interior). A pick at either end of the
+searched steps adds the next value of LR_LADDER beyond it, screened directly on the rank,
+screen and health seeds, and the screen repeats over every candidate, at most MAX_ROUNDS
+times; a pick is interior when it is at neither end.
 
 COLLAPSE. A regression run whose final training MSE is no lower than the variance of the
 training targets; a classification run whose validation minimum is at its first record,
@@ -68,7 +65,7 @@ import time
 import torch
 
 from .. import harness as H
-from ..tasks import DTYPE, blobs_data, paraboloid, saddle
+from ..tasks import DTYPE, blobs_data, saddle
 from .arcs import _curves, _r6, _status, early_stop
 
 # ----------------------------------------------------------------------- the method
@@ -78,7 +75,6 @@ STALK_FLOW = "gd"
 CONTROL = "backprop"
 MAP_HPARAMS = {"betas": (0.9, 0.99)}
 CONTROL_LR = (0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0)
-CONTROL_PROBE = 1                  # notches of CONTROL_LR either side of the anchor
 
 BANDS = {"rank": tuple(range(5000, 5003)),
          "screen": tuple(range(5100, 5112)),
@@ -105,20 +101,19 @@ ARCHS = {
     "1H30": [2, 30, 1], "2H": [2, 10, 8, 1], "1H25": [2, 25, 1],
     "D2": [2, 25, 25, 1], "D3": [2, 25, 25, 25, 1], "D4": [2, 25, 25, 25, 25, 1],
     "W5": [2, 5, 1], "W10": [2, 10, 1], "W50": [2, 50, 1], "W100": [2, 100, 1],
-    "O2": [2, 30, 2], "I5": [5, 30, 1], "I10": [10, 30, 1],
+    "I5": [5, 30, 1], "I10": [10, 30, 1],
     "C3_1H": [2, 25, 3], "C3_2H": [2, 10, 8, 3], "C4_1H": [2, 25, 4], "C4_2H": [2, 10, 8, 4],
 }
 M_ARCHS = {"M300": ("1H30", 300), "M1200": ("1H30", 1200)}
 M_POOL = 1200
 DEFAULT_M = 300
 
-# `grid`: the networks that search the whole control grid (the first is the anchor for
-# the others) and add STALK_FRAC to their stalk axis; `archs`: the ones reported.
+# `archs`: the reported networks; `grid`: those whose stalk axis starts with STALK_FRAC too.
 ARCS = {
     "depth": {"task": "regression", "target": "paraboloid", "grid": ("D3",),
               "archs": ("1H25", "D2", "D3", "D4", "W5", "W10", "W50", "W100"),
               "steps": 20000, "every": 100, "early_stop": False, "reject_rough": False},
-    "variants": {"task": "regression", "target": "paraboloid", "grid": ("O2",),
+    "variants": {"task": "regression", "target": "paraboloid", "grid": (),
                  "archs": ("I5", "I10", "M300", "M1200"),
                  "steps": 20000, "every": 100, "early_stop": False, "reject_rough": False},
     "saddle": {"task": "regression", "target": "saddle", "grid": ("1H30", "2H"),
@@ -151,18 +146,6 @@ ROWS = [("Paraboloid, depth", [("depth", "1H25", "[2,25,1]"), ("depth", "D2", "[
 def paraboloid_nd(X):
     """2 mean(x^2) - 2/3: the paraboloid x1^2 + x2^2 - 2/3 at width 2, O(1) at any width."""
     return 2.0 * (X ** 2).mean(dim=-1, keepdim=True) - 2.0 / 3.0
-
-
-def product(X):
-    return X[..., 0:1] * X[..., 1:2]
-
-
-MULTI_OUTPUT = (paraboloid, saddle, product)
-
-
-def multi_output(X, n_out):
-    """The first `n_out` of MULTI_OUTPUT, stacked on the stalk axis, (n, n_out)."""
-    return torch.cat([f(X) for f in MULTI_OUTPUT[:n_out]], dim=-1)
 
 
 def regression_data_nd(func, *, dim=2, n_train=300, n_test=100, input_range=(-2.0, 2.0),
@@ -199,10 +182,8 @@ def data(arc, arch):
     if ARCS[arc]["task"] == "multiclass":
         _DATA[ck] = blobs_data(dims[-1])
         return _DATA[ck]
-    din, dout = dims[0], dims[-1]
-    if dout > 1:
-        func = lambda X: multi_output(X, dout)            # noqa: E731
-    elif ARCS[arc]["target"] == "saddle":
+    din = dims[0]
+    if ARCS[arc]["target"] == "saddle":
         func = saddle
     else:
         func = paraboloid_nd
@@ -375,9 +356,12 @@ class MissingRecords(KeyError):
     pass
 
 
+EXTRA = ("controls_unified.jsonl.gz",)      # runs of every arc, filtered by key
+
+
 class Records:
-    """The runs, per arc, from `read` folders (each may hold <arc>.jsonl.gz and
-    <arc>.jsonl). With `write` set, `run` executes what is missing into
+    """The runs, per arc, from `read` folders (each may hold <arc>.jsonl.gz, <arc>.jsonl
+    and the files of EXTRA). With `write` set, `run` executes what is missing into
     write/<arc>.jsonl; without it, a missing record raises MissingRecords, which is how a
     selection is replayed from stored records alone. `used` collects every key read."""
 
@@ -394,6 +378,9 @@ class Records:
             for folder in folders:
                 for name in (f"{arc}.jsonl.gz", f"{arc}.jsonl"):
                     have |= H.load(folder / name)
+                for name in EXTRA:
+                    have |= {k: r for k, r in H.load(folder / name).items()
+                             if k.split("|")[1] == arc}
             self._have[arc] = have
         return self._have[arc]
 
@@ -462,118 +449,37 @@ def _best(passing):
     return min(inter or passing, key=lambda t: (t[1], t[0], t[2])) if passing else None
 
 
-def _rank_median(have, js):
-    v, bad = H.cell(have, js, key=key, field="score", reject=collapsed)
-    return H.median(v) if v and not bad else None
-
-
 # ------------------------------------------------------------------- the control
 
 def control(rec, arc):
-    """The regression control of every network of `arc` (module docstring).
-
-    Returns {arch: {"ladder", "chosen", "source"}} and, under "_anchor", the anchor."""
-    spec = ARCS[arc]
-    band = BANDS["rank"]
-    full = [("adam", lr) for lr in CONTROL_LR]
-    archs = list(dict.fromkeys(tuple(spec["grid"]) + tuple(spec["archs"])))
-    plan = {a: (full if a in spec["grid"] else None) for a in archs}
-    jobs = [bp_job(arc, a, c[0], c[1], s) for a in spec["grid"] for c in full for s in band]
-    have = rec.run(arc, jobs, f"{arc} control: grid networks on the rank band")
-
-    sc = {c: _rank_median(have, [bp_job(arc, spec["grid"][0], c[0], c[1], s) for s in band])
-          for c in full}
-    lad = ladder(sc, keep=1)
-    anchor = lad[0] if lad else None
-    rec.log(f"  {arc} control anchor from {spec['grid'][0]}: {anchor}")
-
-    probe_jobs = []
-    for a in archs:
-        if plan[a] is None:
-            plan[a] = _probe(anchor) or full
-            probe_jobs += [bp_job(arc, a, c[0], c[1], s) for c in plan[a] for s in band]
-    if probe_jobs:
-        have = rec.run(arc, probe_jobs, f"{arc} control: probes")
-        extra = []
-        for a in archs:
-            if a in spec["grid"]:
-                continue
-            sc = {c: _rank_median(have, [bp_job(arc, a, c[0], c[1], s) for s in band])
-                  for c in plan[a]}
-            lad = ladder(sc, keep=1)
-            if lad and _at_lr_edge(plan[a], lad[0]):
-                rec.log(f"  {a}: probe won at its edge {lad[0]} -- escalating to the grid")
-                plan[a] = full
-                extra += [bp_job(arc, a, c[0], c[1], s) for c in full for s in band]
-        if extra:
-            have = rec.run(arc, extra, f"{arc} control: escalated grids")
-
-    out = {"_anchor": None if anchor is None else list(anchor)}
-    for a in archs:
-        sc = {c: _rank_median(have, [bp_job(arc, a, c[0], c[1], s) for s in band])
-              for c in plan[a]}
-        out[a] = {"ladder": [list(c) for c in ladder(sc)], "source": "rank"}
-        out[a]["chosen"] = out[a]["ladder"][0] if out[a]["ladder"] else None
-
-    sband = BANDS["screen"]
-    jobs = [bp_job(arc, a, c[0], c[1], s) for a in spec["grid"]
-            for c in out[a]["ladder"] for s in tuple(sband) + HEALTH_SEEDS]
-    have = rec.run(arc, jobs, f"{arc} control: screen")
-    for a in spec["grid"]:
-        cands = [tuple(c) for c in out[a]["ladder"]]
-        passing, rows = _screen(have, arc, lambda c, s: bp_job(arc, a, c[0], c[1], s),
-                                cands, sband)
-        best = _best(passing)
-        out[a] |= {"chosen": list(best[3]) if best else None, "source": "screen"}
-        rec.log(f"  {a} control screen\n" + "\n".join(rows) + f"\n  -> {out[a]['chosen']}")
-    return {a: v for a, v in out.items() if a == "_anchor" or a in spec["archs"]
-            or a in spec["grid"]}
-
-
-def _probe(anchor, notches=CONTROL_PROBE):
-    if anchor is None:
-        return []
-    opt, lr = anchor[0], float(anchor[1])
-    if lr not in CONTROL_LR:
-        return [(opt, lr)]
-    i = CONTROL_LR.index(lr)
-    lo, hi = max(0, i - notches), min(len(CONTROL_LR), i + notches + 1)
-    return [(opt, x) for x in CONTROL_LR[lo:hi]]
-
-
-def _at_lr_edge(cells, chosen):
-    if chosen is None or not cells:
-        return False
-    lrs = sorted(c[1] for c in cells)
-    return len(lrs) > 1 and float(chosen[1]) in (lrs[0], lrs[-1])
-
-
-def adam_control(rec, arc="blobs"):
-    """The classification control: Adam's step selected per network (module docstring).
-    Returns {arch: {"chosen", "candidates", "grid", "interior", "rounds"}}."""
+    """The control of every network of `arc` (module docstring). Returns
+    {arch: {"chosen", "candidates", "grid", "interior", "rounds"}}."""
     archs = ARCS[arc]["archs"]
     bp = lambda a, lr, s: bp_job(arc, a, "adam", lr, s)        # noqa: E731
     have = rec.run(arc, [bp(a, lr, s) for a in archs for lr in CONTROL_LR
-                         for s in BANDS["rank"]], f"{arc} adam control: rank")
+                         for s in BANDS["rank"]], f"{arc} control: rank")
     cands = {}
     for a in archs:
-        sc = {("adam", lr): _rank_median(have, [bp(a, lr, s) for s in BANDS["rank"]])
-              for lr in CONTROL_LR}
+        sc = {}
+        for lr in CONTROL_LR:
+            v, bad = H.cell(have, [bp(a, lr, s) for s in BANDS["rank"]], key=key,
+                            field="score", reject=collapsed)
+            sc[("adam", lr)] = H.median(v) if v and not bad else None
         cands[a] = [c[1] for c in ladder(sc)]
     lrs = {a: sorted(CONTROL_LR) for a in archs}
     out = {}
     for rnd in range(1, MAX_ROUNDS + 1):
         have = rec.run(arc, [bp(a, lr, s) for a in archs for lr in cands[a]
                              for s in BANDS["rank"] + BANDS["screen"] + HEALTH_SEEDS],
-                       f"{arc} adam control: screen round {rnd}")
+                       f"{arc} control: screen round {rnd}")
         grow = False
         for a in archs:
-            lr = _adam_pick(have, arc, a, cands[a])
+            lr = _control_pick(have, arc, a, cands[a])
             lo, hi = lrs[a][0], lrs[a][-1]
             edge = lr in (lo, hi)
             out[a] = {"chosen": ["adam", lr], "candidates": sorted(cands[a]),
                       "grid": list(lrs[a]), "interior": not edge, "rounds": rnd}
-            rec.log(f"  {a} adam control round {rnd} -> {lr}{'  (edge: extending)' if edge else ''}")
+            rec.log(f"  {a} control round {rnd} -> {lr}{'  (edge: extending)' if edge else ''}")
             if edge:
                 i = LR_LADDER.index(lr)
                 nxt = LR_LADDER[i - 1] if lr == lo else LR_LADDER[i + 1]
@@ -585,7 +491,7 @@ def adam_control(rec, arc="blobs"):
     return out
 
 
-def _adam_pick(have, arc, a, lrs):
+def _control_pick(have, arc, a, lrs):
     """The screen over Adam steps; ties in median broken by the order of `lrs`."""
     spec = ARCS[arc]
     passing = []
@@ -597,8 +503,10 @@ def _adam_pick(have, arc, a, lrs):
                          key=key, field="score", reject=collapsed)
         why = bool(bad) or len(v) < len(js) or bool(hbad) or (
             spec["reject_rough"] and rough is not None and rough > ROUGH_CAP)
-        stops = [have[key(j)]["stop"] for j in js if have.get(key(j), {}).get("stop")]
-        interior = bool(stops) and H.median(stops) <= 0.8 * spec["steps"]
+        interior = True
+        if spec["early_stop"]:
+            stops = [have[key(j)]["stop"] for j in js if have.get(key(j), {}).get("stop")]
+            interior = bool(stops) and H.median(stops) <= 0.8 * spec["steps"]
         if not why:
             passing.append((H.median(v) if v else None, 0 if interior else 1, lr))
     inter = [t for t in passing if t[1] == 0]
@@ -712,8 +620,6 @@ def joint_cell(picks, arc, arch):
 
 
 def control_cell(picks, arc, arch):
-    if ARCS[arc]["task"] == "multiclass":
-        return picks["adam_control"][arch]["chosen"]
     return picks["control"][arc][arch]["chosen"]
 
 
