@@ -1,20 +1,17 @@
-"""The digit memory's selection and held-out numbers as printed, rebuilt from the shipped
-records (main text, sssec:hopfield-results; Appendix E.2)."""
+"""The digit memory's selection and held-out numbers as printed, rebuilt from the records in
+data/ (main text, sssec:hopfield-results; Appendix E.2)."""
 
-import importlib.util
 import math
 import pathlib
 
 import pytest
 
+import hopfield_digits as HD
 from support import harness as H
 from support.hopfield import selection as SEL
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DATA = ROOT / "data" / "hopfield" / "digits"
-_spec = importlib.util.spec_from_file_location("hopfield_digits", ROOT / "scripts" / "hopfield_digits.py")
-HD = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(HD)
 
 
 @pytest.fixture(scope="module")
@@ -23,7 +20,7 @@ def heldout():
 
 
 def test_selection_picks_the_paper_constants():
-    """The rule replayed on the shipped records: two valid cells, pick omega 1.5, c 0.35."""
+    """The rule replayed on the records: two valid cells, pick omega 1.5, c 0.35."""
     have = H.load(DATA / "selection.jsonl.gz")
     short, rows, pick = HD.select(have)
     screened = {(r["kappa"], r["capf"]) for r in have.values() if r["band"] == "screen"}
@@ -33,8 +30,10 @@ def test_selection_picks_the_paper_constants():
     assert (SEL.S * pick["kappa"], pick["capf"]) == (1.5, 0.35)
 
 
-def test_within_0011_of_nearest_and_below_it(heldout):
+def test_within_0011_of_nearest_below_it_and_below_map(heldout):
     assert round(heldout["max_gap"], 3) == 0.011 and heldout["below"]
+    st = heldout["stats"]
+    assert all(st[m]["heat"]["mean"] <= st[m]["map"]["mean"] for m in st)
 
 
 def test_nearest_resolved_at_3_4_5_7(heldout):

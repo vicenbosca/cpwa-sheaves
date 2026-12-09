@@ -11,17 +11,16 @@ pixel grid or along a randomly rewired connected graph with the same degrees.
              (their per-draw values are the digit records, data/hopfield/digits/); the
              largest |arm - central unit| at 4, 7, 10 flips -> out/hopfield_hub/report.md
     figures  fig_hopfield_hub_recall -> figures/
-    check    re-run draw 59200 on both arms; every recorded per-level value and the hub spread
-             must equal the shipped record
+    check    re-run draw 59200 on both arms; every stored field must equal the record
 
-The constants were not re-selected for this experiment: they are those of the local units
-(omega 4.20812 in total, c 0.25, tau 30, s 2.26), chosen earlier under a momentum phase 1.
+The constants (omega 4.20812 in total, c 0.25, tau 30, s 2.26) are fixed here, not selected.
 """
 
 from __future__ import annotations
 
 import argparse
 import pathlib
+import shutil
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -41,14 +40,10 @@ DRAWS = protocol.DRAWS
 LEVELS = protocol.LEVELS
 
 
-def records(rdir):
-    rdir = pathlib.Path(rdir)
-    plain = rdir / "heldout.jsonl"
-    return H.load(plain if plain.exists() else rdir / "heldout.jsonl.gz")
-
-
-def jobs():
-    return [dict(arm=a, draw=d) for a in ARMS for d in DRAWS]
+def heldout(args):
+    args.out.mkdir(parents=True, exist_ok=True)
+    jobs = [dict(arm=a, draw=d) for a in ARMS for d in DRAWS]
+    H.run(jobs, "heldout", args.workers, args.out / "heldout.jsonl", key=L.key, fn=L.run_draw)
 
 
 def per_draw(have, digits):
@@ -63,7 +58,7 @@ def per_draw(have, digits):
 
 
 def report(args):
-    d = per_draw(records(args.records), H.load(DIGITS))
+    d = per_draw(H.records(args.records, "heldout"), H.load(DIGITS))
     lines = ["# The distributed-hub sheaf on the digits (30 held-out draws)", "",
              "| flipped | central unit | grid springs | random wiring | nearest pattern |",
              "|---|---|---|---|---|"]
@@ -88,51 +83,37 @@ def report(args):
 
 def figures(args):
     from support.hopfield import e5_figures as F
-    F.hub(per_draw(records(args.records), H.load(DIGITS)))
+    F.hub(per_draw(H.records(args.records, "heldout"), H.load(DIGITS)))
     print("-> figures/fig_hopfield_hub_recall")
 
 
 def check(args):
     work = args.out / "check"
-    work.mkdir(parents=True, exist_ok=True)
-    shipped = records(args.records)
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    recorded = H.records(args.records, "heldout")
     js = [dict(arm=a, draw=DRAWS[0]) for a in ARMS]
     have = H.run(js, "check", args.workers, work / "heldout.jsonl", key=L.key, fn=L.run_draw)
-    ok = True
-    for j in js:
-        new, old = have[L.key(j)], shipped[L.key(j)]
-        same = new["spread"] == old["spread"] and all(
-            new["levels"][m][f] == old["levels"][m][f]
-            for m in new["levels"] for f in ("recall", "committed", "absx"))
-        ok &= same
-        print(f"  {L.key(j)}: {'identical' if same else 'DIFFERS'}")
-    print(f"CHECK {'PASSED' if ok else 'FAILED'}")
+    ok = all([H.same(L.key(j), have[L.key(j)], recorded[L.key(j)]) for j in js])
+    print(f"check {'PASSED' if ok else 'FAILED'}")
     return ok
+
+
+STAGES = {"heldout": heldout, "report": report, "figures": figures, "check": check}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__)
-    ap.add_argument("stages", nargs="+")
+    ap.add_argument("stages", nargs="+", choices=STAGES, metavar="stage")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--records", type=pathlib.Path, default=DATA)
     ap.add_argument("--out", type=pathlib.Path, default=OUT)
     args = ap.parse_args(argv)
     ok = True
     for stage in args.stages:
-        if stage == "heldout":
-            args.out.mkdir(parents=True, exist_ok=True)
-            H.run(jobs(), "heldout", args.workers, args.out / "heldout.jsonl", key=L.key,
-                  fn=L.run_draw)
-        elif stage == "report":
-            report(args)
-        elif stage == "figures":
-            figures(args)
-        elif stage == "check":
-            ok &= check(args)
-        else:
-            sys.exit(f"unknown stage {stage!r}")
+        ok &= STAGES[stage](args) is not False
     return 0 if ok else 1
 
 

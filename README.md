@@ -57,9 +57,9 @@ adam = infer(trap, x0, optimizer="adam_nobc", lr=0.03, steps=20000)
 |---|---|
 | `graph` | `Graph`: an oriented graph whose vertices are free or stubborn (pinned) |
 | `maps` | `RestrictionMap`: a ReLU network, an affine map, or a fixed multiple of the identity |
-| `potentials` | the edge potentials: squared (the Dirichlet energy), L1, zero; the output-edge losses |
+| `potentials` | the edge potentials, squared (the Dirichlet energy) and L1, and the output-edge losses |
 | `sheaf` | `CellularSheaf`: coboundary, energy, its explicit gradient, the Laplacian |
-| `dynamics` | the optimizers: `gd`, `momentum`, `rmsprop`, `adam`, `adam_nobc` (Adam without bias correction), `adamw` |
+| `dynamics` | the optimizers: `gd`, `momentum`, `rmsprop`, `adam`, `adam_nobc` (Adam without bias correction) |
 | `infer` | `infer`: run a flow on the free vertices, the rest held at their values |
 | `joint` | `train_joint`: relax the hidden vertices and learn the maps together (sequential or simultaneous update) |
 | `network` | the layered sheaf of a ReLU network, trained by joint diffusion or by backpropagation |
@@ -75,40 +75,43 @@ tasks, the protocols, batched versions of the Hopfield flows with their gradient
 Every script runs from the repository root and takes stages:
 
 ```bash
-.venv/bin/python scripts/nn_sweep.py tables figures        # from the shipped records, seconds
+.venv/bin/python scripts/nn_sweep.py tables figures        # from the records in data/, seconds
 .venv/bin/python scripts/nn_sweep.py check                 # re-run a subset, compare with the records
 .venv/bin/python scripts/nn_sweep.py rank screen report    # the protocol itself, from scratch
 ```
 
-- **Run stages** (`rank`, `screen`, `select`, `heldout`, ...) train and record. They append one
-  JSONL line per run to `out/<script>/`, skip any run already recorded, and so resume after an
-  interruption. `--workers N` runs N processes with one thread each.
-- **Report stages** (`report`, `tables`, `table`, `figures`) read the shipped records in
-  `data/` by default, or a run directory with `--records out/<script>`. Figures go to
-  `figures/`.
-- **`check`** re-runs a small subset (minutes) and compares every recorded field with the
-  shipped records; it exits with status 1 on any difference. Where a script has a `replay`
-  stage (or its `check` includes one), the selection is re-derived from the records by the same
-  code that made it, and must land on the recorded picks without training anything.
+- **Run stages** (`rank`, `screen`, `select`, `heldout`, ..., and `report` in `nn_sweep.py` and
+  `nn_beyond.py`, which trains the held-out runs) train and record. They append one JSONL line
+  per run to `out/<script>/`, skip any run already recorded, and so resume after an
+  interruption. `--workers N` runs N processes with one thread each. `fields` (in `nn_sweep.py`
+  and `nn_beyond.py`) retrains the runs behind fig:nn-boundaries and saves their decision fields.
+- **Report stages** (`report` in the other scripts, `tables`, `table`, `figures`) read the
+  records in `data/` by default, or a run directory with `--records out/<script>`. Figures go
+  to `figures/`.
+- **`check`** re-runs a small subset from scratch (minutes) and compares it with the records in
+  `data/`; it exits with status 1 on any difference. Where a script has a `replay` stage (or its
+  `check` includes one), the selection is re-derived from the records by the same code that made
+  it, and must land on the recorded picks without training anything. `trap.py` has no `check`:
+  it runs in full in minutes.
 
 | paper | script | check | full re-run |
 |---|---|---|---|
 | main text: fig:trap-sheaf, fig:optimizer-trajectories, fig:nn-regression, fig:two-pattern, fig:hopfield-retrieval | `notebook.ipynb` | 5 min | — |
-| App. A: tab:trap-optimizers, Δt/4 and Δt/10 | `scripts/trap.py` | 7 min | same |
+| App. A: tab:trap-optimizers, Δt/4 and Δt/10 | `scripts/trap.py` | — | 8 min |
 | App. D.1-D.3: tab:nn-hyper, tab:nn-results, fig:nn-regression, fig:nn-bands, fig:nn-boundaries | `scripts/nn_sweep.py` | 3 min | 38 CPU-h |
 | App. D.2: bias correction, update order, relaxation gap, relaxed runs | `scripts/nn_numerics.py` | 3 min | 94 CPU-h |
 | App. D.4: tab:nn-beyond | `scripts/nn_beyond.py` | 1.5 min | 75 CPU-h |
 | ssec:hopfield and App. E.2: the choice of omega and c, held-out recall, the quoted numbers | `scripts/hopfield_digits.py` | 15 s | 0.6 CPU-h |
 | main text tab:hopfield-dynamics; App. E.3: tab:hopfield-steps, tab:hopfield-phase-grid | `scripts/hopfield_dynamics.py` | 1.5 min | 5.2 CPU-h |
 | App. E.4: fig:hopfield-capacity, the convex-hull condition | `scripts/hopfield_capacity.py` | 10 s | 12.5 CPU-h |
-| App. E.5: distributed-hub sheaf | `scripts/hopfield_hub.py` | 1 min | 0.9 CPU-h |
+| App. E.5: distributed-hub sheaf | `scripts/hopfield_hub.py` | 1.5 min | 0.9 CPU-h |
 | App. E.5: window sheaf | `scripts/hopfield_windows.py` | 30 s | 0.5 CPU-h |
 | App. E.5: loop sheaf | `scripts/hopfield_loop.py` | 40 s | 1.5 CPU-h |
 | App. E.5: fixed-stalk sheaf | `scripts/hopfield_fixed.py` | 20 s | 17 CPU-h |
 | App. E.5: grayscale and color images | `scripts/hopfield_color.py` | 70 s | 11 CPU-h |
 
-Each script's docstring states its protocol exactly as the code applies it: seed bands, grids,
-how a grid is extended, and the rules a candidate has to pass. `--help` lists the stages.
+Each script's docstring states its protocol as the code applies it: seed bands, grids, how a
+grid is extended, and the rules a candidate has to pass. `--help` lists the stages.
 
 ## Verifying
 
@@ -127,9 +130,10 @@ script sets it). The trap and two-pattern figures in the paper were rendered wit
 ## Data
 
 `data/` holds the records of every run behind the appendices, filtered to what the reports,
-figures and selection replays read, with a `MANIFEST.json` per directory (file hashes and the
-filter applied). The MNIST and CIFAR-10 test sets used by `scripts/hopfield_color.py` are
-downloaded on first use into `data/raw/` and checked against their published MD5 sums.
+figures and selection replays read. `data/README.md` lists each file with its number of
+records and the stages that write and read it; `data/SHA256SUMS` holds their checksums. The
+MNIST and CIFAR-10 test sets used by `scripts/hopfield_color.py` are downloaded on first use
+into `data/raw/` and checked against their published MD5 sums.
 
 ## License
 

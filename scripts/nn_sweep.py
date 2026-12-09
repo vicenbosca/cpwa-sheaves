@@ -6,16 +6,18 @@ quotes, and the figures fig:nn-regression, fig:nn-bands and fig:nn-boundaries.
                                [--workers N] [--records DIR] [--out DIR] [--seeds N]
 
 Selection (runs training; resumable, one JSONL per task in --out, default out/nn_sweep/):
-    gate     the seed-42 runs of every selected cell, checked against the recorded values
-    rank     the whole grid on the first rank seed, then the best LADDER cells on all five
-    screen   thirty fresh seeds: reject any cell with a diverged or collapsed run (and, for
-             classification, a median training roughness above 1.5 decades), rank the
-             survivors, and require the pick to be healthy on seeds 42-44
-    report   the thirty held-out seeds, at the selected cells
+    rank     every cell of each arm's grid on the first rank seed, then the best LADDER on
+             all five; a cell is dropped on an unusable (diverged or collapsed) run, and on
+             classification on a first-seed training roughness above 1.5 decades
+    screen   thirty fresh seeds: a cell fails on any unusable run (and, on classification,
+             a median training roughness above 1.5 decades); on classification a passing
+             cell whose median stop is within the first 80% of the budget wins over one
+             whose is not, then the lowest median wins, ladder position breaking ties; the
+             pick must have no unusable run on seeds 42-44
+    report   the thirty held-out seeds, at the picks and at the paper's cells
     (support/nn/protocol.py declares the grids, bands and rules; support/nn/stages.py runs them.)
 
-From records (no training; --records DIR, default data/nn/sweep/, the shipped records):
-    summary  the protocol's own summary tables (operating points, paired comparisons)
+From records (no training; --records DIR, default data/nn/sweep/, the recorded runs):
     tables   tab:nn-hyper and tab:nn-results (bold = best median and every arm the sign test
              does not resolve against it), every pairwise count -> out/nn_sweep/tables.{md,tex}
     figures  fig_nn_regression_1H (seed 42), fig_nn_bands_regression (held-out band) and
@@ -30,12 +32,13 @@ Verification (training, minutes):
              validation minimum) -> --out/boundaries_binary.npz
     check    re-run the seed-42 run of every selected cell (both tasks, both depths) and the
              first classification report seed, plus `fields`; every recorded field must equal
-             the shipped record, and the fields must equal the shipped ones
+             the recorded run's, and the fields the recorded ones
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import gzip
 import json
 import pathlib
@@ -54,39 +57,27 @@ from support.nn import tables as T                    # noqa: E402
 DATA = ROOT / "data" / "nn" / "sweep"
 OUT = ROOT / "out" / "nn_sweep"
 MULTICLASS = ROOT / "data" / "nn" / "beyond" / "boundaries_multiclass.npz"
-SELECTION = ("gate", "rank", "screen", "report")
-
-
-def records_path(rdir, arc):
-    """<arc>.jsonl in a run directory, <arc>.jsonl.gz in the shipped one."""
-    rdir = pathlib.Path(rdir)
-    plain = rdir / f"{arc}.jsonl"
-    return plain if plain.exists() else rdir / f"{arc}.jsonl.gz"
+SELECTION = ("rank", "screen", "report")
 
 
 def load_records(rdir, arcs=P.ARCS):
     have = {}
     for arc in arcs:
-        have |= H.load(records_path(rdir, arc))
+        have |= H.records(rdir, arc)
     return have
+
+
+def _arcs(args):
+    return tuple(P.ARCS) if args.arc == "both" else (args.arc,)
 
 
 # ------------------------------------------------------------------------------ stages
 
-def selection(stage, arcs, args):
+def selection(stage, args):
     args.out.mkdir(parents=True, exist_ok=True)
-    for arc in arcs:
+    for arc in _arcs(args):
         S.STAGES[stage](arc, workers=args.workers, path=args.out / f"{arc}.jsonl",
                         out=args.out, limit=args.seeds)
-
-
-def summary(arcs, args):
-    from support.nn import report as R
-    work = args.out / "summary"
-    work.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(pathlib.Path(args.records) / "picks.json", work / "picks.json")
-    for arc in arcs:
-        R.summary(arc, out=work, path=records_path(args.records, arc))
 
 
 def tables(args):
@@ -110,8 +101,8 @@ def tables(args):
 
 
 def curves(have, arch, arm, seeds):
-    """(steps, train curves, test curves) of the selected regression cell at `seeds`."""
-    cell = T.cellspec(P.SHIPPED["regression"][arch][arm])
+    """(steps, train curves, test curves) of the paper's regression cell at `seeds`."""
+    cell = P.paper_cell("regression", arch, arm)
     recs = [have[A.key(A.arm_job("regression", arch, arm, cell, s))] for s in seeds]
     return recs[0]["step"], [r["train_curve"] for r in recs], [r["test_curve"] for r in recs]
 
@@ -145,16 +136,16 @@ def figures(args):
     print("-> figures/fig_nn_regression_1H, fig_nn_bands_regression, fig_nn_boundaries")
 
 
-def replay(arcs, args):
+def replay(args):
     """The selection stages over a copy of the records: nothing to train, same picks."""
     work = args.out / "replay"
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
-    shipped = json.loads((pathlib.Path(args.records) / "picks.json").read_text())
+    recorded = json.loads((pathlib.Path(args.records) / "picks.json").read_text())
     ok = True
-    for arc in arcs:
-        src, dest = records_path(args.records, arc), work / f"{arc}.jsonl"
+    for arc in _arcs(args):
+        src, dest = H.records_file(args.records, arc), work / f"{arc}.jsonl"
         opener = gzip.open if src.suffix == ".gz" else open
         with opener(src, "rt") as fh:
             dest.write_text(fh.read())
@@ -164,25 +155,27 @@ def replay(arcs, args):
         trained = len(H.load(dest)) - before
         got = json.loads((work / "picks.json").read_text())[arc]
         for stage in ("screen", "report"):
-            same = _same(got[stage], shipped[arc][stage])
+            same = _same(got[stage], recorded[arc][stage])
             ok &= same
-            print(f"  {arc} {stage}: {'IDENTICAL to the recorded picks' if same else 'DIFFERS'}")
-        same, notes = _same_ladders(arc, got["rank"], shipped[arc]["rank"], dest)
+            print(f"  {arc} {stage}: {'identical to the recorded picks' if same else 'differs'}")
+        same, notes = _same_ladders(arc, got["rank"], recorded[arc]["rank"], dest)
         ok &= same
-        print(f"  {arc} rank: {'IDENTICAL to the recorded picks' if same and not notes else 'agrees' if same else 'DIFFERS'}")
+        verdict = "identical to the recorded picks" if same and not notes else (
+            "agrees" if same else "differs")
+        print(f"  {arc} rank: {verdict}")
         for n in notes:
             print(f"    {n}")
         print(f"  {arc}: {trained} runs had to be trained (0 expected)")
         ok &= trained == 0
-    print("REPLAY PASSED" if ok else "REPLAY FAILED")
+    print("replay PASSED" if ok else "replay FAILED")
     return ok
 
 
 def _same_ladders(arc, got, stored, path):
     """Rank ladders agree when each replayed ladder is a prefix of the recorded one and every
-    recorded cell beyond it holds a collapsed run on the rank band. The recorded regression
-    ladders were written before the collapse rule applied to that task; the rule only drops
-    such cells from the tail, and no screen or report pick depends on them."""
+    recorded cell beyond it holds a collapsed run on the rank band: the recorded regression
+    ladders also list such cells, which the rank stage drops. No screen or report pick
+    depends on them."""
     have = H.load(path)
     band = P.ARCS[arc]["bands"]["rank"]
     ok, notes = True, []
@@ -214,43 +207,34 @@ def _same(a, b, rel=1e-12):
     return a == b
 
 
-def fields(args, dest):
+def fields(args, dest=None):
     """Retrain the binary task's two networks to their recorded stops; boundary fields."""
+    dest = args.out / "boundaries_binary.npz" if dest is None else dest
     import numpy as np
     import torch
-    from sheaf.network import backprop_curve, bce, forward, train_curve
+    from sheaf.network import forward
     H.single_thread()
     have = load_records(args.records, ("classification",))
-    tt, val = A.data("classification")
-    dims, dt = P.ARCS["classification"]["archs"]["1H"]
+    tt, _ = A.data("classification")
     g = np.linspace(-3.2, 3.2, 200)
     gx, gy = np.meshgrid(g, g)
     grid = torch.tensor(np.stack([gx.ravel(), gy.ravel()], -1), dtype=torch.float64)
     out = {"gx": gx, "gy": gy, "Xte": tt[2].numpy(), "Yte": tt[3].numpy().ravel()}
     for arm in ("adam", "backprop"):
-        c = T.cellspec(P.SHIPPED["classification"]["1H"][arm])
-        r = have[A.key(A.arm_job("classification", "1H", arm, c, P.FIGURE_SEED))]
-        n = max(r["stop"], 1)
-        if arm == "backprop":
-            sh, h = backprop_curve(dims, n, tt, lr=c[0], seed=P.FIGURE_SEED, every=25,
-                                   loss=bce, val=val)
-        else:
-            stalk, mlr = P.absolute_rates(dt, *c)
-            sh, h = train_curve(dims, n, tt, hidden_optimizer="gd", hidden_lr=stalk * 300,
-                                map_optimizer="adam", map_lr=mlr,
-                                map_hparams=P.MAP_HPARAMS["adam"],
-                                cost=A._cost("classification", dims), loss=bce,
-                                seed=P.FIGURE_SEED, every=25, val=val)
+        j = A.arm_job("classification", "1H", arm, P.paper_cell("classification", "1H", arm),
+                      P.FIGURE_SEED)
+        r = have[A.key(j)]
+        sh, h = A.make_run(j)[0](max(r["stop"], 1))
         with torch.no_grad():
             zt = forward(sh, tt[2])
             acc = ((zt > 0).double() == tt[3]).double().mean().item()
             out[f"{arm}_p"] = torch.sigmoid(forward(sh, grid)).numpy().reshape(gx.shape)
             out[f"{arm}_pred"] = (zt > 0).double().numpy().ravel()
             out[f"{arm}_stop"] = r["stop"]
-        assert A._r6(h["test"][-1]) == r["score"] and A._r6(acc) == r["acc"], \
+        assert A.r6(h["test"][-1]) == r["score"] and A.r6(acc) == r["acc"], \
             f"{arm}: retrained network differs from its record"
-        print(f"  {arm}: stop {r['stop']}, test CE {A._r6(h['test'][-1])}, accuracy "
-              f"{A._r6(acc)} -- equal to the record")
+        print(f"  {arm}: stop {r['stop']}, test CE {A.r6(h['test'][-1])}, accuracy "
+              f"{A.r6(acc)} -- equal to the record")
     dest.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(dest, **out)
     print(f"  -> {dest}")
@@ -258,40 +242,40 @@ def fields(args, dest):
 
 
 def check(args):
-    """Re-run a subset and compare every recorded field with the shipped records."""
+    """Re-run a subset and compare every recorded field with the recorded runs."""
     import numpy as np
     work = args.out / "check"
-    work.mkdir(parents=True, exist_ok=True)
-    shipped = load_records(args.records)
-    jobs = [A.arm_job(arc, arch, arm, T.cellspec(P.SHIPPED[arc][arch][arm]), s)
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    recorded = load_records(args.records)
+    jobs = [A.arm_job(arc, arch, arm, P.paper_cell(arc, arch, arm), s)
             for arc in P.ARCS for arch in P.ARCHS for arm in P.ARMS
             for s in ((P.FIGURE_SEED,) if arc == "regression"
                       else (P.FIGURE_SEED, P.ARCS[arc]["bands"]["report"][0]))]
     path = work / "check.jsonl"
     have = H.run(jobs, "check", args.workers, path, key=A.key, fn=A.run_one)
-    bad = 0
-    for j in jobs:
-        new, old = have[A.key(j)], shipped[A.key(j)]
-        diff = [k for k in old if k != "seconds" and new.get(k) != old[k]]
-        bad += bool(diff)
-        print(f"  {A.key(j):52s} {'identical' if not diff else 'DIFFERS in ' + ', '.join(diff)}")
+    bad = sum(not H.same(A.key(j), have[A.key(j)], recorded[A.key(j)]) for j in jobs)
     dest = fields(args, work / "boundaries_binary.npz")
     a, b = np.load(dest), np.load(pathlib.Path(args.records) / "boundaries_binary.npz")
     same = a.files == b.files and all(np.array_equal(a[k], b[k]) for k in a.files)
-    print(f"  boundary fields: {'identical' if same else 'DIFFER'}")
+    print(f"  boundary fields: {'identical' if same else 'differ'}")
     ok = bad == 0 and same
-    print(f"CHECK {'PASSED' if ok else 'FAILED'}: {len(jobs) - bad} of {len(jobs)} runs "
+    print(f"check {'PASSED' if ok else 'FAILED'}: {len(jobs) - bad} of {len(jobs)} runs "
           f"reproduce their records")
     return ok
 
 
 # --------------------------------------------------------------------------------- CLI
 
+STAGES = {**{s: functools.partial(selection, s) for s in SELECTION}, "tables": tables,
+          "figures": figures, "replay": replay, "fields": fields, "check": check}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__)
-    ap.add_argument("stages", nargs="+")
+    ap.add_argument("stages", nargs="+", choices=STAGES, metavar="stage")
     ap.add_argument("--arc", choices=(*P.ARCS, "both"), default="both")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--records", type=pathlib.Path, default=DATA)
@@ -300,26 +284,10 @@ def main(argv=None):
     ap.add_argument("--seeds", type=int, default=None,
                     help="truncate every band to N seeds -- a smoke test, not a result")
     args = ap.parse_args(argv)
-    arcs = tuple(P.ARCS) if args.arc == "both" else (args.arc,)
     H.single_thread()
     ok = True
     for stage in args.stages:
-        if stage in SELECTION:
-            selection(stage, arcs, args)
-        elif stage == "summary":
-            summary(arcs, args)
-        elif stage == "tables":
-            tables(args)
-        elif stage == "figures":
-            figures(args)
-        elif stage == "replay":
-            ok &= replay(arcs, args)
-        elif stage == "fields":
-            fields(args, args.out / "boundaries_binary.npz")
-        elif stage == "check":
-            ok &= check(args)
-        else:
-            sys.exit(f"unknown stage {stage!r}")
+        ok &= STAGES[stage](args) is not False
     return 0 if ok else 1
 
 

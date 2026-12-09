@@ -6,7 +6,9 @@
     classical      one asynchronous descent per cue, unit order seeded 300000 + draw (a
                    fresh generator for every level)
     recall         a cue is recalled when sgn(x) equals its source on every pixel
-    committed      exactly one |z_k| above c, and the read-out is the source
+    committed      exactly one |z_k| exceeds c and k is the source; counted as exactly one
+                   |z_k| > c with the read-out equal to the source, which picks the same
+                   cues in the digit records
 """
 
 from __future__ import annotations
@@ -16,12 +18,10 @@ import torch
 
 from . import engine, patterns
 
-DT = torch.float64
 DRAWS = tuple(range(59200, 59230))
 CUE_SEED, CLASSICAL_SEED = 100000, 300000
 LEVELS = tuple(range(1, 11))
 B = 100
-WATCH = 650                     # the trace figure's cue: 7 flips of digit 5 (see `watched`)
 
 
 def heldout(X, draw, m):
@@ -29,21 +29,20 @@ def heldout(X, draw, m):
     return patterns.flip_cues(X, m, B, seed=CUE_SEED + draw)
 
 
-def heldout_draw(X, draw, levels=LEVELS):
-    """Every level of one draw stacked: (cues (100 L, N), sources, levels)."""
-    parts = [heldout(X, draw, m) for m in levels]
+def heldout_draw(X, draw):
+    """Every level of one draw stacked: (cues (1000, N), sources, levels)."""
+    parts = [heldout(X, draw, m) for m in LEVELS]
     cues = torch.cat([c for c, _ in parts])
     src = torch.cat([s for _, s in parts])
-    lev = torch.as_tensor(np.repeat(levels, B))
+    lev = torch.as_tensor(np.repeat(LEVELS, B))
     return cues, src, lev
 
 
 def watched(X):
-    """The traced cue: row 50 of the 7-flip set of `corrupt(X, 7, trials=10, seed=0)`.
+    """The traced cue, 7 flips of the digit 5: row 50 of corrupt(X, 7, trials=10, seed=0).
     Returns (cue (1, N), source)."""
     cues, src = patterns.corrupt(X, 7, trials=10, seed=0)
-    i = WATCH - 600
-    return cues[i:i + 1], int(src[i])
+    return cues[50:51], int(src[50])
 
 
 def hits(X, bits, src):
@@ -52,14 +51,14 @@ def hits(X, bits, src):
 
 
 def committed(X, bits, z, src, cap):
-    """Exactly one |z_k| > c, and the read-out is the source."""
+    """Exactly one |z_k| > cap, and the read-out is the source."""
     return ((z.abs() > cap).sum(1) == 1) & hits(X, bits, src)
 
 
-def draw_recall(mem, draw, *, classical=("projection",)):
+def draw_recall(mem, draw):
     """Recall of one held-out draw, per level: the sheaf under the heat-flow protocol
     (the batched engine), the nearest-pattern and MAP decoders (ties split) and the
-    classical rules. Returns {m: {key: fraction}}."""
+    projection rule. Returns {m: {key: fraction}}."""
     X = mem.X
     cues, src, lev = heldout_draw(X, draw)
     hit = hits(X, engine.retrieve(mem, cues).bits, src)
@@ -69,9 +68,8 @@ def draw_recall(mem, draw, *, classical=("projection",)):
         ref = patterns.references(X, cues[sel], src[sel], m)
         row = dict(sheaf=float(hit[sel].double().mean()), nn=float(ref["nn"].mean()),
                    map=float(ref["map"].mean()))
-        for rule in classical:
-            got = patterns.classical_retrieve(X, cues[sel], rule, seed=CLASSICAL_SEED + draw)
-            row[rule] = float(hits(X, got, src[sel]).double().mean())
+        got = patterns.classical_retrieve(X, cues[sel], "projection", seed=CLASSICAL_SEED + draw)
+        row["projection"] = float(hits(X, got, src[sel]).double().mean())
         out[m] = row
     return out
 

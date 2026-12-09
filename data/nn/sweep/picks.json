@@ -1,9 +1,5 @@
 {
   "classification": {
-    "gate": {
-      "passed": true,
-      "seed": 42
-    },
     "rank": {
       "1H|adam": {
         "ladder": [
@@ -677,10 +673,6 @@
     }
   },
   "regression": {
-    "gate": {
-      "passed": true,
-      "seed": 42
-    },
     "rank": {
       "1H|adam": {
         "ladder": [

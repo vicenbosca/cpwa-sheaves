@@ -10,8 +10,8 @@ Selection and measurement (each writes into out/nn_beyond/, resumable):
     search        the joint (eta_A, eta) of every network, grown to interior (~60 CPU-h)
     report        joint pick and control on the 12 held-out seeds           (~7 CPU-h)
 
-CPU-hours are the recorded run times of the shipped records, summed; one torch thread per
-run. Reading (no training):
+CPU-hours are the run times of the recorded runs, summed; one torch thread per run.
+Reading (no training):
 
     table     tab:nn-beyond from the records -> out/nn_beyond/table.{md,tex}
     replay    re-derive every selection from the records and compare with the picks
@@ -19,7 +19,7 @@ run. Reading (no training):
               seed 5200 -> out/nn_beyond/boundaries_multiclass.npz            (~10 s)
     check     re-run a small subset from scratch and compare with data/nn/beyond/
 
-`table` and `replay` read data/nn/beyond/ (the shipped records) unless --records names
+`table` and `replay` read data/nn/beyond/ (the recorded runs) unless --records names
 another folder, e.g. out/nn_beyond after a re-run. The selection stages read and write
 out/nn_beyond/ only, so they reproduce from nothing; a stage needing an earlier one's
 picks or limits takes them from out/nn_beyond/ when present, else from data/nn/beyond/.
@@ -43,7 +43,6 @@ from support.nn import beyond as B  # noqa: E402
 
 DATA = ROOT / "data" / "nn" / "beyond"
 OUT = ROOT / "out" / "nn_beyond"
-COMPARED = ("status", "train", "test", "score", "baseline", "stop", "acc")
 
 
 # ----------------------------------------------------------------------- picks i/o
@@ -56,11 +55,12 @@ def _load(name):
 
 
 def _save(name, update):
+    """Merge {key: dict} into out/nn_beyond/<name>, one level deep."""
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / name
     cur = B.load_json(path) if path.exists() else {}
     for k, v in update.items():
-        cur.setdefault(k, {}).update(v) if isinstance(v, dict) else cur.__setitem__(k, v)
+        cur.setdefault(k, {}).update(v)
     path.write_text(json.dumps(cur, indent=1, sort_keys=True) + "\n")
     print(f"  -> {path}")
 
@@ -158,27 +158,17 @@ def replay(folder, quiet=True):
 
 
 def compare_picks(derived, stored):
-    """[(path, derived, stored)] for every stored pick the replay does not reproduce."""
-    bad = []
-    for arc, rows in stored["control"].items():
-        for a, want in rows.items():
-            got = derived["control"][arc].get(a)
-            if got is None or any(got[f] != want[f] for f in ("chosen", "candidates", "grid",
-                                                             "interior", "rounds")):
-                bad.append((f"control/{arc}/{a}", got, want))
-    for arc, rows in stored["tune"].items():
-        for a, want in rows.items():
-            got = derived["tune"][arc].get(a)
-            if got != want:
-                bad.append((f"tune/{arc}/{a}", got, want))
-    return bad
+    """[(path, derived, stored)] for every recorded pick the replay does not reproduce."""
+    return [(f"{kind}/{arc}/{a}", derived[kind][arc].get(a), want)
+            for kind in ("control", "tune") for arc, rows in stored[kind].items()
+            for a, want in rows.items() if derived[kind][arc].get(a) != want]
 
 
 def stage_replay(args):
     derived, stored = replay(args.records, quiet=False)
     bad = compare_picks(derived, stored)
     print(f"\nreplay from {args.records}: "
-          + ("every stored pick reproduced" if not bad else f"{len(bad)} MISMATCHES"))
+          + ("every recorded pick reproduced" if not bad else f"{len(bad)} mismatches"))
     for b in bad:
         print("  ", b)
     return not bad
@@ -216,7 +206,7 @@ def boundary_fields(records_folder, n=200, lim=3.2):
             same = (float(f"{h['test'][-1]:.6g}"), float(f"{acc:.6g}")) == (r["score"], r["acc"])
             ok &= same
             print(f"  {tag} at stop {r['stop']}: test CE and accuracy "
-                  f"{'match the record' if same else 'DIFFER from the record'}")
+                  f"{'match the record' if same else 'differ from the record'}")
             fields[f"{tag}_p"] = torch.softmax(forward(sh, grid), -1).numpy().reshape(
                 *gx.shape, dims[-1])
             fields[f"{tag}_pred"] = pred.numpy()
@@ -262,16 +252,13 @@ def stage_check(args):
         jobs = [B.job(arc, a, m[0], m[1], 5200), B.bp_job(arc, a, c[0], c[1], 5200)]
         new = fresh.run(arc, jobs, f"check {arc} {a}")
         for j in jobs:
-            want, got = stored.have(arc)[B.key(j)], new[B.key(j)]
-            diff = [f for f in COMPARED if want.get(f) != got.get(f)]
-            print(f"  {B.key(j)}: {'identical' if not diff else 'DIFFERS in ' + str(diff)}"
-                  f"  ({got.get('seconds', 0):.0f}s)")
-            fails += [B.key(j)] if diff else []
+            if not H.same(B.key(j), new[B.key(j)], stored.have(arc)[B.key(j)]):
+                fails.append(B.key(j))
     fields, ok = boundary_fields(DATA)
     ref = np.load(DATA / "boundaries_multiclass.npz")
     same = sorted(ref.files) == sorted(fields) and all(
         np.array_equal(ref[k], fields[k]) for k in ref.files)
-    print(f"  boundary fields: {'identical to the stored npz' if same and ok else 'DIFFER'}")
+    print(f"  boundary fields: {'identical to the recorded npz' if same and ok else 'differ'}")
     fails += [] if same and ok else ["boundary fields"]
     derived, want = replay(DATA)
     bad = compare_picks(derived, want)
@@ -295,7 +282,8 @@ def main(argv=None):
     ap.add_argument("stages", nargs="+", choices=STAGES)
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--records", type=pathlib.Path, default=DATA,
-                    help="the records `table`, `replay` and `fields` read (default: shipped)")
+                    help="the records `table`, `replay` and `fields` read "
+                         "(default: data/nn/beyond)")
     args = ap.parse_args(argv)
     H.single_thread()
     ok = True

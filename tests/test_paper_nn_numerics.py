@@ -1,18 +1,11 @@
-"""Appendix D.2's numbers, rebuilt from the shipped records by scripts/nn_numerics.py and
+"""Appendix D.2's numbers, rebuilt from the recorded runs by scripts/nn_numerics.py and
 compared with the values the paper prints."""
-
-import importlib.util
-import pathlib
 
 import pytest
 import torch
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location("nn_numerics", ROOT / "scripts" / "nn_numerics.py")
-nn_numerics = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(nn_numerics)
-
-from support.nn import relaxed as R          # noqa: E402
+import nn_numerics
+from support.nn import relaxed as R
 
 METHODS = ("gd", "momentum", "rmsprop", "adam")
 
@@ -35,6 +28,7 @@ def test_bias_correction(n):
 def test_sequential_update_is_better_than_simultaneous(n):
     cells = n["update"].values()
     assert not any(c["p"] < 0.05 and c["sequential_better"] < c["n"] / 2 for c in cells)
+    # a regression guard: the paper gives no count
     assert sum(c["resolved"] for c in cells) == 6
 
 

@@ -5,16 +5,19 @@ claims about its storage, and fig_hopfield_fixed_capacity.
     python scripts/hopfield_fixed.py <stage> [<stage> ...] [--records DIR] [--out DIR]
                                      [--central PATH] [--workers N]
 
+Retrieval: the hub from 1e-6 N(0, I) (seed 500000 + draw), phase 1 with the pixels pinned,
+phase 2 with every vertex free but the anchor, gd at lr 0.02, 2000 + 2000 steps; read-out
+sgn x with sgn 0 = +1. Libraries and cues are the capacity experiments' (N = 25, 5 flips).
+
 Runs (resumable, JSONL in --out, default out/hopfield_fixed/):
-    select    P = 128, N = 25, 5 flips. Every candidate cell (data/hopfield/fixed/candidates.json:
-              the pilot's centres, their ladders and every extension) on the 5 rank draws
+    select    P = 128. The 45 cells of data/hopfield/fixed/candidates.json on the 5 rank draws
               59000-59004, ranked by mean recall (ties: the smaller omega, then the smaller
               theta); validity checked best first, until 3 cells pass: every run finite,
               lr L_end < 2, at most 5 of 100 read-outs change on the worst rank draw when
               phase 2 runs 18 000 more steps, recall above 0; those 3 on the 30 screen draws
               59100-59129, re-ranked the same way. The best is the pick.
-    heldout   the pick's constants at P = 16 ... 1024 on the 30 held-out draws 59200-59229,
-              each with the ten-times-longer phase 2
+    heldout   the pick (FX.SINGLE; report and check confirm it) at P = 16 ... 1024 on the 30
+              held-out draws 59200-59229, each with the ten-times-longer phase 2
     storage   the smallest singular value and condition number of G on every library the
               sheaf ran on (rank and screen draws at P = 128, held-out draws at every P)
 
@@ -25,8 +28,8 @@ From records (--records, default data/hopfield/fixed/):
     figures   fig_hopfield_fixed_capacity (the central unit's curve from --central, default
               data/hopfield/capacity/summary.json)
     check     re-run three records (the pick on a rank and a screen draw at P = 128, the
-              single setting at P = 64 on draw 59200 with the continuation) and compare every
-              field with the shipped ones; replay the selection; G at P = 16 ... 128
+              pick at P = 64 on draw 59200 with the continuation) and compare every stored
+              field; replay the selection; G at P = 16 ... 128
 """
 
 from __future__ import annotations
@@ -41,16 +44,12 @@ sys.path.insert(0, str(ROOT))
 
 from support import harness as H                       # noqa: E402
 from support.hopfield import fixed as FX               # noqa: E402
+from support.hopfield.capacity import library          # noqa: E402
+from support.hopfield.protocol import spread           # noqa: E402
 
 DATA = ROOT / "data" / "hopfield" / "fixed"
 OUT = ROOT / "out" / "hopfield_fixed"
 CENTRAL = ROOT / "data" / "hopfield" / "capacity" / "summary.json"
-
-
-def records(rdir, name):
-    rdir = pathlib.Path(rdir)
-    plain = rdir / f"{name}.jsonl"
-    return H.load(plain if plain.exists() else rdir / f"{name}.jsonl.gz")
 
 
 def candidates():
@@ -67,21 +66,13 @@ def _run(jobs, label, args, name):
 
 def select(args):
     cands = candidates()
-    have = _run([FX.job(c, 128, d) for c in cands for d in FX.RANK], "rank P 128", args,
-                "selection")
-    rows = FX.ranked(cands, have, 128, FX.RANK, cont=False)
-    passed = []
-    for _, _, cell in rows:
-        have = _run([FX.job(cell, 128, d, cont=True) for d in FX.RANK], "validity", args,
-                    "selection")
-        if FX.valid(have, cell, 128):
-            passed.append(cell)
-        if len(passed) == 3:
+    have = H.records(args.out, "selection")
+    while True:
+        rows, _, srows, pk, need = FX.select(cands, have)
+        if not need:
             break
-    have = _run([FX.job(c, 128, d) for c in passed for d in FX.SCREEN], "screen P 128", args,
-                "selection")
-    _, screened, srows, pk = FX.select(cands, have)
-    print_selection(rows, screened, srows, pk)
+        have = _run(need, "selection at P 128", args, "selection")
+    print_selection(rows, srows, pk)
     return pk
 
 
@@ -94,7 +85,7 @@ def storage(args):
     rows = {}
     libs = [(128, d) for d in FX.RANK + FX.SCREEN] + [(P, d) for P in FX.PS for d in FX.HELDOUT]
     for P, d in libs:
-        smin, cond = FX.storage_stats(FX.library(P, d))
+        smin, cond = FX.storage_stats(library(P, d))
         r = rows.setdefault(P, dict(libraries=0, smallest=float("inf"), largest_cond=0.0))
         r["libraries"] += 1
         r["smallest"] = min(r["smallest"], smin)
@@ -110,12 +101,12 @@ def storage(args):
 
 # ----------------------------------------------------------------------- from records
 
-def print_selection(rows, screened, srows, pk):
+def print_selection(rows, srows, pk):
     print("rank band (best 5):")
-    for mean, _, cell in rows[:5]:
+    for mean, cell in rows[:5]:
         print(f"  {mean:.4f}  {_cell(cell)}")
     print("screen band:")
-    for mean, _, cell in srows:
+    for mean, cell in srows:
         print(f"  {mean:.4f}  {_cell(cell)}")
     print(f"pick: {_cell(pk) if pk else None}")
 
@@ -126,54 +117,45 @@ def _cell(c):
 
 
 def held_out(rdir, central_path):
-    """Per P: the single setting's recall per draw, the continuation's changed shares, and
-    the central unit's and nearest pattern's recall on the same draws."""
-    have = records(rdir, "heldout")
+    """Per P: the single setting's recall per draw, the share of read-outs the continuation
+    of phase 2 changes, and the central unit's and nearest pattern's recall on the same
+    draws."""
+    have = list(H.records(rdir, "heldout").values())
     cap = json.loads(pathlib.Path(central_path).read_text())["cells"]
     out = {}
     for P in FX.PS:
-        rec, cont = {}, {}
-        for r in have.values():
-            if r["P"] != P:
-                continue
-            rec[r["draw"]] = (r["recall"], r["ends"])
-            if r["cont"]:
-                cont[r["draw"]] = (r["changed"], r["changed_n"], r.get("finite_cont", True))
-        draws = sorted(rec)
-        changed = [cont[d][0] for d in sorted(cont)]
-        share = sum(changed) / len(changed)
+        rs = sorted((r for r in have if r["P"] == P), key=lambda r: r["draw"])
+        share = sum(r["changed"] for r in rs) / len(rs)
         pd = cap[f"n25|capwall|{P}"]["per_draw"]
-        out[P] = dict(draws=draws, recall=[rec[d][0] for d in draws],
-                      ends=[rec[d][1] for d in draws], changed_share=share,
-                      worst=max(cont[d][1] for d in cont),
-                      valid=share <= 0.05 and all(cont[d][2] for d in cont),
+        out[P] = dict(recall=[r["recall"] for r in rs], changed_share=share,
+                      worst=max(r["changed_n"] for r in rs),
+                      valid=share <= 0.05 and all(r["finite_cont"] for r in rs),
                       central=pd["recall"], nearest=pd["nn"])
     return out
 
 
 def report(args, quiet=False):
-    from support.hopfield.fixed_figures import stat
     lines = ["# The fixed-stalk sheaf (Appendix E.5)", ""]
-    sel = records(args.records, "selection")
-    rows, screened, srows, pk = FX.select(candidates(), sel)
+    sel = H.records(args.records, "selection")
+    rows, _, srows, pk, _ = FX.select(candidates(), sel)
     lines += ["## Selection at P = 128 (replayed from the records)", ""]
-    lines += [f"- rank band, best: {rows[0][0]:.4f} at {_cell(rows[0][2])}",
+    lines += [f"- rank band, best: {rows[0][0]:.4f} at {_cell(rows[0][1])}",
               "- screened (the 3 best valid cells): " + "; ".join(
-                  f"{m:.4f} at lam {c['lam']}" for m, _, c in srows),
-              f"- pick: {_cell(pk)} -- the single setting: {pk == FX.dense_cell(**FX.SINGLE)}", ""]
+                  f"{m:.4f} at lam {c['lam']}" for m, c in srows),
+              f"- pick: {_cell(pk)} -- the single setting: {pk == FX.SINGLE}", ""]
     ho = held_out(args.records, args.central)
     lines += ["## Held-out recall (draws 59200-59229, 5 flips)", "",
               "| P | fixed stalks [10th, 90th] | central unit | fixed - central (wins/losses, p) "
               "| nearest | 10x changed share (worst draw of 100) | settled |", "|---|---|---|---|---|---|---|"]
     for P, r in ho.items():
-        s = stat(r["recall"])
+        s = spread(r["recall"])
         diff = [a - b for a, b in zip(r["recall"], r["central"])]
         p, w, l_ = H.sign_test(diff)
         lines.append(f"| {P} | {s['mean']:.3f} [{s['p10']:.3f}, {s['p90']:.3f}] | "
-                     f"{stat(r['central'])['mean']:.3f} | {sum(diff) / len(diff):+.4f} ({w}/{l_}, "
-                     f"p {p:.2g}) | {stat(r['nearest'])['mean']:.3f} | {r['changed_share']:.4f} "
+                     f"{spread(r['central'])['mean']:.3f} | {sum(diff) / len(diff):+.4f} ({w}/{l_}, "
+                     f"p {p:.2g}) | {spread(r['nearest'])['mean']:.3f} | {r['changed_share']:.4f} "
                      f"({r['worst']}) | {'yes' if r['valid'] else 'NO'} |")
-    mem = FX.make(FX.library(16, FX.HELDOUT[0]), FX.SINGLE)
+    mem = FX.make(library(16, FX.HELDOUT[0]), FX.SINGLE)
     lines += ["", f"- hidden units carrying the store in one hub-side map: {mem.hidden_units()} "
                   f"= 2P at P = 16 (plus one pass-through unit for the glue)"]
     st = args.out / "storage.json"
@@ -191,44 +173,41 @@ def report(args, quiet=False):
 
 
 def figures(args):
-    from support.hopfield import fixed_figures as F
+    from support.hopfield import e5_figures as F
     ho = held_out(args.records, args.central)
-    F.capacity({P: F.stat(r["central"]) for P, r in ho.items()},
-               {P: F.stat(r["recall"]) for P, r in ho.items()},
-               {P: F.stat(r["nearest"]) for P, r in ho.items()},
-               {P: r["valid"] for P, r in ho.items()})
+    F.fixed({s: {P: r[f] for P, r in ho.items()}
+             for s, f in (("fixed", "recall"), ("central", "central"), ("nearest", "nearest"))},
+            {P: r["valid"] for P, r in ho.items()})
     print("-> figures/fig_hopfield_fixed_capacity.{pdf,png}")
 
 
 def check(args):
-    ok = True
-    sel = records(args.records, "selection")
-    held = records(args.records, "heldout")
-    _, _, _, pk = FX.select(candidates(), sel)
-    same = pk == FX.dense_cell(**FX.SINGLE)
-    print(f"selection replayed from the records lands on the single setting: {same}")
-    ok &= same
+    sel = H.records(args.records, "selection")
+    held = H.records(args.records, "heldout")
+    pk = FX.select(candidates(), sel)[3]
+    ok = pk == FX.SINGLE
+    print(f"selection replayed from the records lands on the single setting: {ok}")
     jobs = [(FX.job(pk, 128, FX.RANK[0]), sel), (FX.job(pk, 128, FX.SCREEN[0]), sel),
             (FX.job(FX.SINGLE, 64, FX.HELDOUT[0], cont=True), held)]
-    for j, shipped in jobs:
-        new, old = FX.run_one(j), shipped[j["key"]]
-        diff = [k for k in old if k != "seconds" and new.get(k) != old[k]]
-        print(f"  {j['key'][:60]}...  {'identical' if not diff else 'DIFFERS in ' + ', '.join(diff)}"
-              f"  ({new['seconds']:.0f}s)")
-        ok &= not diff
+    for j, recorded in jobs:
+        ok &= H.same(j["key"][:52] + "...", FX.run_one(j), recorded[j["key"]])
     for P in (16, 32, 64, 128):
-        smin = min(FX.storage_stats(FX.library(P, d))[0] for d in FX.HELDOUT)
+        smin = min(FX.storage_stats(library(P, d))[0] for d in FX.HELDOUT)
         print(f"  G at P = {P}: smallest singular value over the held-out libraries {smin:.4f}")
         ok &= smin > 0
-    print("CHECK PASSED" if ok else "CHECK FAILED")
+    print("check PASSED" if ok else "check FAILED")
     return ok
+
+
+STAGES = {"select": select, "heldout": heldout, "storage": storage, "report": report,
+          "figures": figures, "check": check}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__)
-    ap.add_argument("stages", nargs="+")
+    ap.add_argument("stages", nargs="+", choices=STAGES, metavar="stage")
     ap.add_argument("--records", type=pathlib.Path, default=DATA)
     ap.add_argument("--out", type=pathlib.Path, default=OUT)
     ap.add_argument("--central", type=pathlib.Path, default=CENTRAL)
@@ -237,11 +216,7 @@ def main(argv=None):
     H.single_thread()
     ok = True
     for stage in args.stages:
-        if stage == "check":
-            ok &= check(args)
-        else:
-            {"select": select, "heldout": heldout, "storage": storage, "report": report,
-             "figures": figures}[stage](args)
+        ok &= STAGES[stage](args) is not False
     return 0 if ok else 1
 
 

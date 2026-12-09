@@ -13,9 +13,9 @@
              tests by library -> out/hopfield_windows/report.md
     figures  fig_hopfield_windows_recall -> figures/
     check    re-run the two picked rank cells on library 62000 and the three held-out arms on
-             library 62200; every recall must equal the shipped record
+             library 62200; every recall must equal the record
 
-THE PICK. Each arm takes the omega with the best mean recall over the five rank libraries
+The pick. Each arm takes the omega with the best mean recall over the five rank libraries
 and the four levels, on the split it is meant for: never-stored tilings for the window
 sheaf, stored tilings for the central unit (whose never-stored recall is ~0 whatever omega
 is).
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import pathlib
+import shutil
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -43,12 +44,6 @@ OMEGAS = (0.375, 0.75, 1.5, 3.0, 6.0)
 RANK_LEVELS, LEVELS = (2, 4, 6, 8), tuple(range(1, 11))
 ARMS = ("window", "central")
 SPLIT = {"window": "heldout", "central": "seen"}
-
-
-def records(rdir, name):
-    rdir = pathlib.Path(rdir)
-    plain = rdir / f"{name}.jsonl"
-    return H.load(plain if plain.exists() else rdir / f"{name}.jsonl.gz")
 
 
 def rank_job(arm, omega, draw):
@@ -88,6 +83,19 @@ def heldout_jobs(p):
             for d in REPORT]
 
 
+def rank(args):
+    args.out.mkdir(parents=True, exist_ok=True)
+    js = [rank_job(a, w, d) for a in ARMS for w in OMEGAS for d in RANK]
+    H.run(js, "rank", args.workers, args.out / "rank.jsonl", key=Wm.key, fn=Wm.run_job)
+
+
+def heldout(args):
+    args.out.mkdir(parents=True, exist_ok=True)
+    p = picks(H.records(args.out, "rank"))
+    H.run(heldout_jobs(p), "heldout", args.workers, args.out / "heldout.jsonl",
+          key=Wm.key, fn=Wm.run_job)
+
+
 def per_draw(have, p):
     """{"<arm>|<split>": {level: [recall per library]}}."""
     out = {}
@@ -99,8 +107,8 @@ def per_draw(have, p):
 
 
 def report(args):
-    p = picks(records(args.records, "rank"))
-    d = per_draw(records(args.records, "heldout"), p)
+    p = picks(H.records(args.records, "rank"))
+    d = per_draw(H.records(args.records, "heldout"), p)
     lines = ["# The window sheaf on the tilings (30 libraries, 100 cues per split and level)", "",
              f"Picks: window sheaf omega {p['window']:g}, central unit omega {p['central']:g}.", "",
              "| flipped | window, never stored | window, stored | central, stored | "
@@ -124,57 +132,41 @@ def report(args):
 
 def figures(args):
     from support.hopfield import e5_figures as F
-    p = picks(records(args.records, "rank"))
-    F.windows(per_draw(records(args.records, "heldout"), p))
+    p = picks(H.records(args.records, "rank"))
+    F.windows(per_draw(H.records(args.records, "heldout"), p))
     print("-> figures/fig_hopfield_windows_recall")
 
 
 def check(args):
     work = args.out / "check"
-    work.mkdir(parents=True, exist_ok=True)
-    rank, held = records(args.records, "rank"), records(args.records, "heldout")
-    p = picks(rank)
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    recorded = H.records(args.records, "rank") | H.records(args.records, "heldout")
+    p = picks(H.records(args.records, "rank"))
     js = [rank_job(a, p[a], RANK[0]) for a in ARMS] + \
          [held_job(a, w, REPORT[0]) for a, w in list(p.items()) + [("decoder", 0.0)]]
     have = H.run(js, "check", args.workers, work / "check.jsonl", key=Wm.key, fn=Wm.run_job)
-    ok = True
-    for j in js:
-        old = (rank if j["stage"] == "rank" else held)[Wm.key(j)]
-        same = have[Wm.key(j)]["recall"] == old["recall"]
-        ok &= same
-        print(f"  {Wm.key(j)}: {'identical' if same else 'DIFFERS'}")
-    print(f"CHECK {'PASSED' if ok else 'FAILED'}")
+    ok = all([H.same(Wm.key(j), have[Wm.key(j)], recorded[Wm.key(j)]) for j in js])
+    print(f"check {'PASSED' if ok else 'FAILED'}")
     return ok
+
+
+STAGES = {"rank": rank, "heldout": heldout, "report": report, "figures": figures,
+          "check": check}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__)
-    ap.add_argument("stages", nargs="+")
+    ap.add_argument("stages", nargs="+", choices=STAGES, metavar="stage")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--records", type=pathlib.Path, default=DATA)
     ap.add_argument("--out", type=pathlib.Path, default=OUT)
     args = ap.parse_args(argv)
     ok = True
     for stage in args.stages:
-        if stage == "rank":
-            args.out.mkdir(parents=True, exist_ok=True)
-            js = [rank_job(a, w, d) for a in ARMS for w in OMEGAS for d in RANK]
-            H.run(js, "rank", args.workers, args.out / "rank.jsonl", key=Wm.key, fn=Wm.run_job)
-        elif stage == "heldout":
-            args.out.mkdir(parents=True, exist_ok=True)
-            p = picks(records(args.out, "rank"))
-            H.run(heldout_jobs(p), "heldout", args.workers, args.out / "heldout.jsonl",
-                  key=Wm.key, fn=Wm.run_job)
-        elif stage == "report":
-            report(args)
-        elif stage == "figures":
-            figures(args)
-        elif stage == "check":
-            ok &= check(args)
-        else:
-            sys.exit(f"unknown stage {stage!r}")
+        ok &= STAGES[stage](args) is not False
     return 0 if ok else 1
 
 

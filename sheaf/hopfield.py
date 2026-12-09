@@ -17,9 +17,6 @@ with the L1 potential on e_c and the squared one elsewhere, so the energy is
     V(x, z) = sum_i [ 1/2 (x_i - sum_k xi^k_i z_k)^2 + lam^2 / 2 (|x_i| - 1)^2 ]
               + omega sum_k min(|z_k|, c) + zeta / 2 sum_k relu(-z_k)^2.
 
-The pair (xi^k, b_k), with b_k the k-th basis vector, is a strict local minimizer
-of V with V = omega c.
-
 `infer` has one step size for every free vertex. To give the code its own step,
 the hub vertex holds h = s z and every map on it reads h / s: the energy is the
 same function of z, and a step lr on the hub is a step lr / s^2 on z.

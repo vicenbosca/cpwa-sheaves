@@ -1,19 +1,16 @@
-"""Appendix E.4 (capacity) as printed, rebuilt from the shipped records."""
+"""Appendix E.4 (capacity) as printed, rebuilt from the records in data/."""
 
-import importlib.util
 import math
 import pathlib
 
 import pytest
 
+import hopfield_capacity as HC
+from support import harness as H
 from support.hopfield import capacity as C
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DATA = ROOT / "data" / "hopfield" / "capacity"
-_spec = importlib.util.spec_from_file_location("hopfield_capacity",
-                                               ROOT / "scripts" / "hopfield_capacity.py")
-HC = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(HC)
 
 
 @pytest.fixture(scope="module")
@@ -23,7 +20,7 @@ def numbers():
 
 
 def test_selection_replays_to_the_recorded_picks():
-    have = HC.records(DATA, "select")
+    have = H.records(DATA, "select")
     picks = HC.load_json(DATA, "picks.json")
     for P in C.PS:
         assert C.final(have, P) == picks[f"n25|capwall|{P}"], P

@@ -11,14 +11,14 @@ Runs (resumable; JSONLs in --out, default out/hopfield_digits/):
     heldout  the central unit at the selected constants on the 30 held-out draws, every level
              (support/hopfield/heldout.py)
 
-From records (--records DIR, default data/hopfield/digits/, the shipped records):
+From records (--records DIR, default data/hopfield/digits/):
     report   the rule's verdict on every shortlisted cell and the pick, then every held-out
              number the paper quotes -> out/hopfield_digits/report.md
     figures  fig_hopfield_recall -> figures/
 
-Verification (minutes):
+Verification (training):
     check    re-run two rank records, one screen record with its 10x continuation, and held-out
-             draw 59200 in full; every recorded field must equal the shipped record
+             draw 59200 in full; every recorded field must equal the record in --records
 
 --seeds N truncates every band to its first N draws: a smoke test, not a result.
 """
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import pathlib
+import shutil
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -39,12 +40,6 @@ from support.hopfield import selection as SEL          # noqa: E402
 
 DATA = ROOT / "data" / "hopfield" / "digits"
 OUT = ROOT / "out" / "hopfield_digits"
-
-
-def records(rdir, name):
-    rdir = pathlib.Path(rdir)
-    plain = rdir / f"{name}.jsonl"
-    return H.load(plain if plain.exists() else rdir / f"{name}.jsonl.gz")
 
 
 def omega_c(cell):
@@ -60,7 +55,7 @@ def rank(args):
 
 
 def screen(args):
-    have = records(args.out, "selection")
+    have = H.records(args.out, "selection")
     short = SEL.shortlist(have)
     print("shortlist (omega, c):", ", ".join(omega_c(c) for c in short))
     draws = SEL.BANDS["screen"][:args.seeds]
@@ -107,7 +102,7 @@ def numbers(rows):
 
 
 def report(args):
-    sel = records(args.records, "selection")
+    sel = H.records(args.records, "selection")
     short, rule_rows, pick = select(sel)
     md = ["# The digit memory", "", "## Selection of (omega, c) (Appendix E.2)", "",
           "Rank band (draws 59000-59004), mean recall over 4 / 7 / 10 flips, every cell:", "",
@@ -125,7 +120,7 @@ def report(args):
                   + ("yes" if r["valid"] else "no: " + "; ".join(r["why"])) + " |")
     md += ["", f"**Pick: (omega, c) = {omega_c(pick) if pick else None}**", ""]
 
-    rows = list(records(args.records, "heldout").values())
+    rows = list(H.records(args.records, "heldout").values())
     n = numbers(rows)
     st = n["stats"]
     md += ["## Held-out recall (main text, fig:hopfield-retrieval; Appendix E.2)", "",
@@ -165,7 +160,7 @@ def report(args):
 
 def figures(args):
     from support.hopfield import figures as F
-    rows = list(records(args.records, "heldout").values())
+    rows = list(H.records(args.records, "heldout").values())
     st = HO.statistics(rows)
     summary = {new: {m: st[m][old] for m in protocol.LEVELS}
                for new, old in (("sheaf", "heat"), ("nn", "nn"), ("map", "map"),
@@ -178,37 +173,37 @@ def figures(args):
 
 def check(args):
     work = args.out / "check"
-    work.mkdir(parents=True, exist_ok=True)
-    shipped_sel = records(args.records, "selection")
-    shipped_held = records(args.records, "heldout")
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    rec_sel = H.records(args.records, "selection")
+    rec_held = H.records(args.records, "heldout")
     jobs = [SEL.job(dict(kappa=0.25, capf=0.35), 4, 59000, "rank"),
             SEL.job(dict(kappa=0.125, capf=0.2), 7, 59003, "rank"),
             SEL.job(dict(kappa=0.25, capf=0.35), 7, 59100, "screen")]
     have = H.run(jobs, "check: selection", args.workers, work / "selection.jsonl",
                  key=SEL.key, fn=SEL.run_one)
-    bad = 0
-    for j in jobs:
-        new, old = have[SEL.key(j)], shipped_sel[SEL.key(j)]
-        diff = [f for f in SEL.COMPARE if new.get(f) != old.get(f)]
-        bad += bool(diff)
-        print(f"  {SEL.key(j):48s} {'identical' if not diff else 'DIFFERS in ' + ', '.join(diff)}")
+    bad = sum(not H.same(SEL.key(j), have[SEL.key(j)], rec_sel[SEL.key(j)]) for j in jobs)
     draw = protocol.DRAWS[0]
     have = H.run([draw], "check: held-out draw", 1, work / "heldout.jsonl",
                  key=lambda d: f"heldout|d{d}", fn=HO.run_draw)
-    new, old = HO.levels(have[f"heldout|d{draw}"]), HO.levels(shipped_held[f"heldout|d{draw}"])
+    new, old = HO.levels(have[f"heldout|d{draw}"]), HO.levels(rec_held[f"heldout|d{draw}"])
     diff = [(m, f) for m in protocol.LEVELS for f in old[m] if new[m][f] != old[m][f]]
     bad += bool(diff)
     print(f"  held-out draw {draw}, 10 levels x {len(old[1])} fields: "
           f"{'identical' if not diff else 'DIFFERS ' + str(diff[:5])}")
-    print(f"CHECK {'PASSED' if not bad else 'FAILED'}")
+    print(f"check {'PASSED' if not bad else 'FAILED'}")
     return not bad
+
+
+STAGES = {"rank": rank, "screen": screen, "heldout": heldout, "report": report,
+          "figures": figures, "check": check}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__)
-    ap.add_argument("stages", nargs="+")
+    ap.add_argument("stages", nargs="+", choices=STAGES, metavar="stage")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--records", type=pathlib.Path, default=DATA)
     ap.add_argument("--out", type=pathlib.Path, default=OUT)
@@ -217,20 +212,7 @@ def main(argv=None):
     args.out.mkdir(parents=True, exist_ok=True)
     ok = True
     for stage in args.stages:
-        if stage == "rank":
-            rank(args)
-        elif stage == "screen":
-            screen(args)
-        elif stage == "heldout":
-            heldout(args)
-        elif stage == "report":
-            report(args)
-        elif stage == "figures":
-            figures(args)
-        elif stage == "check":
-            ok &= check(args)
-        else:
-            sys.exit(f"unknown stage {stage!r}")
+        ok &= STAGES[stage](args) is not False
     return 0 if ok else 1
 
 

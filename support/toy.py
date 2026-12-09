@@ -17,7 +17,6 @@ from matplotlib.axes import Axes
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.patches import Rectangle
 from matplotlib.path import Path as MPath
-from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
 
 from sheaf import CellularSheaf, Graph, infer
 
@@ -100,6 +99,12 @@ def flow(sheaf, starts, steps, **optimizer):
 # ---------------------------------------------------------------- trajectories
 
 TRAP_STARTS = [(-1., 1.), (1., 1.), (-1., 0.), (1., 0.), (-1., -1.), (1., -1.), (0., -1.)]
+# tab:trap-optimizers as sheaf.infer settings. PyTorch's momentum step is eta (1 - beta),
+# written 0.0065: computed, 0.065 * (1 - 0.9) is 0.006499999999999999.
+TRAP_FLOWS = {"heat flow": dict(optimizer="gd", lr=0.03),
+              "Momentum": dict(optimizer="momentum", lr=0.0065, momentum=0.9),
+              "RMSProp": dict(optimizer="rmsprop", lr=0.012, alpha=0.999, eps=1e-8),
+              "Adam": dict(optimizer="adam_nobc", lr=0.03, betas=(0.9, 0.999), eps=1e-8)}
 TRAP_MIN, GLOBAL_SECTION = np.array([0., 0.]), np.array([0., 1.])
 TWO_PATTERNS = [(1., 1.), (1., -1.)]
 TWO_STARTS = [(-1., 1.), (-1., -1.)]
@@ -162,7 +167,7 @@ def _arrow_path(ax, t, col):
                                 mutation_scale=17, shrinkA=0, shrinkB=0))
 
 
-def regions(name='fig_trap_regions', out=None):
+def regions():
     """The nine top cells of the trap sheaf, coloured; tick numbers hidden."""
     h = [0, 40, 80, 120, 160, 200, 240, 280, 320]
     perm = [0, 4, 8, 3, 7, 2, 6, 1, 5]
@@ -178,11 +183,11 @@ def regions(name='fig_trap_regions', out=None):
                 ax.add_patch(Rectangle((xe[i], ye[j]), xe[i+1]-xe[i], ye[j+1]-ye[j],
                                        fc=col[i][j], ec='none', zorder=0))
         frame(ax, *TRAP_KINKS, numbers=False)
-        style.save_toy(fig, name, out)
+        style.save_toy(fig, 'fig_trap_regions')
 
 
 def energy_map(sheaf, kinks, name, *, trajs=(), outcomes=None, crosses=(),
-               contour_lw=0.35, contour_alpha=0.5, out=None):
+               contour_lw=0.35, contour_alpha=0.5):
     """The 2D log-energy map, with optional trajectories (green, or red where
     `outcomes` marks a run that does not reach the global section) and crosses."""
     X, Y, LZ = log_energy_grid(sheaf, 900)
@@ -198,10 +203,10 @@ def energy_map(sheaf, kinks, name, *, trajs=(), outcomes=None, crosses=(),
         for p, col in crosses:
             ax.plot(*p, 'x', ms=11, mew=1.7, color=col, alpha=0.9, zorder=6)
         frame(ax, *kinks)
-        style.save_toy(fig, name, out)
+        style.save_toy(fig, name)
 
 
-def trajectories(sheaf, runs, name, out=None):
+def trajectories(sheaf, runs, name):
     """One optimizer panel of fig:optimizer-trajectories: runs (steps + 1, B, 2)."""
     paths, ok = [], []
     for b in range(runs.shape[1]):
@@ -209,7 +214,7 @@ def trajectories(sheaf, runs, name, out=None):
         paths.append(t)
         ok.append(bool(np.allclose(lim, GLOBAL_SECTION)))
     energy_map(sheaf, TRAP_KINKS, name, trajs=paths, outcomes=ok,
-               contour_lw=0.3, contour_alpha=0.4, out=out)
+               contour_lw=0.3, contour_alpha=0.4)
 
 
 def _floor_contours(ax, X, Y, Z, offset, min_len=0.02, **kw):
@@ -229,7 +234,7 @@ def _floor_contours(ax, X, Y, Z, offset, min_len=0.02, **kw):
     return cset
 
 
-def surface(sheaf, name, elev=32, azim=-60, out=None):
+def surface(sheaf, name, elev=32, azim=-60):
     """The 3D log-energy surface over its floor contours."""
     ns = 241
     SX, SY, SZ = log_energy_grid(sheaf, ns)
@@ -246,11 +251,11 @@ def surface(sheaf, name, elev=32, azim=-60, out=None):
         ax.set_box_aspect((1, 1, 0.66))
         ax.set_axis_off(); ax.patch.set_alpha(0)
         fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
-        style.save_toy(fig, name, out)
+        style.save_toy(fig, name)
 
 
-def two_pattern_flow(sheaf, runs, name='fig_two_pattern_flow', out=None):
+def two_pattern_flow(sheaf, runs):
     """fig:two-pattern, left: heat flow from the corrupted patterns (-1, +-1)."""
     trajs = [tidy(runs[:, b], np.array(p)) for b, p in enumerate(TWO_PATTERNS)]
     crosses = [(p, C_OK) for p in TWO_PATTERNS] + [(p, C_BAD) for p in TWO_STARTS]
-    energy_map(sheaf, TWO_KINKS, name, trajs=trajs, crosses=crosses, out=out)
+    energy_map(sheaf, TWO_KINKS, 'fig_two_pattern_flow', trajs=trajs, crosses=crosses)

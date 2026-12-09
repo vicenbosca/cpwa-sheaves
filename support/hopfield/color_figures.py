@@ -31,7 +31,7 @@ def tile(ax, x, rows, cols, d):
         sp.set_linewidth(0.4)
 
 
-def examples(rows, name="fig_hopfield_gray_examples", out=None):
+def examples(rows):
     """`rows`: dicts with library, family, label (two lines), lib (the Library) and images
     (stored, cue, phase 1, phase 2), in the figure's order; one block of columns per
     library."""
@@ -41,9 +41,9 @@ def examples(rows, name="fig_hopfield_gray_examples", out=None):
     with style.hopfield():
         fig = plt.figure(figsize=(W, Hh))
         for row in rows:
-            name_ = row["library"]
-            bl = BLOCKS.index(name_)
-            mine = [r for r in rows if r["library"] == name_]
+            name = row["library"]
+            bl = BLOCKS.index(name)
+            mine = [r for r in rows if r["library"] == name]
             rr = mine.index(row)
             y = Hh - TOP - TITLE_H - (rr + 1) * TILE - rr * GAP
             x_block = LABEL_W + bl * (4 * TILE + 3 * GAP + BLOCK_GAP)
@@ -56,7 +56,7 @@ def examples(rows, name="fig_hopfield_gray_examples", out=None):
             if rr == 0:
                 span = 4 * TILE + 3 * GAP                  # a spanning title with a rule under it
                 yt = Hh - 0.09
-                fig.text((x_block + span / 2) / W, yt / Hh, BLOCK_TITLES[name_], ha="center",
+                fig.text((x_block + span / 2) / W, yt / Hh, BLOCK_TITLES[name], ha="center",
                          va="center", fontsize=8)
                 fig.add_artist(plt.Line2D([x_block / W, (x_block + span) / W],
                                           [(yt - 0.08) / Hh, (yt - 0.08) / Hh], lw=0.4,
@@ -64,5 +64,4 @@ def examples(rows, name="fig_hopfield_gray_examples", out=None):
             if bl == 0:
                 fig.text((LABEL_W - 0.07) / W, (y + TILE / 2) / Hh, "\n".join(row["label"]),
                          ha="right", va="center", fontsize=8, linespacing=1.25)
-        style.save_hopfield(fig, name, out)
-    return W, Hh
+        style.save_hopfield(fig, "fig_hopfield_gray_examples")

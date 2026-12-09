@@ -25,17 +25,17 @@ from __future__ import annotations
 
 import itertools
 import math
+import time
 
 import numpy as np
 import torch
 
 from sheaf import CellularSheaf, Graph, RestrictionMap, infer
 
-from . import engine, patterns
+from . import engine, patterns, protocol
 
 DT = torch.float64
 STEPS, CONT = 2000, 9                       # each phase; the 10x check runs CONT x STEPS more
-STEPS_LONG = 20000                          # the budget clause
 SELECT = tuple(range(59000, 59005))
 RANK_LEVELS = (4, 7, 10)
 GRID = {"rho": (0.1, 0.3, 1.0, 3.0), "lam": (0.0, 0.05, 0.1, 0.2, 0.4),
@@ -52,10 +52,10 @@ def overlap_max(X):
 class Loop:
     """The loop storing the rows of X with constants rho and lam."""
 
-    def __init__(self, X, *, rho=1.0, lam=0.0, s=None):
+    def __init__(self, X, *, rho=1.0, lam=0.0):
         self.X = X
         self.M, self.n = X.shape
-        self.s = math.sqrt(self.n) if s is None else s
+        self.s = math.sqrt(self.n)
         self.rho, self.lam = rho, lam
         self.K = X / self.n
         self.gain = 1.0 / (1.0 - overlap_max(X))
@@ -131,10 +131,10 @@ class Loop:
 
 # ------------------------------------------------------------- library-map builders
 
-def fixed_map(W, b=None, activation="linear"):
-    """A frozen one-layer RestrictionMap with weight W (out, in) and bias b (default 0)."""
+def fixed_map(W, b=None):
+    """A frozen affine RestrictionMap with weight W (out, in) and bias b (default 0)."""
     out_dim, in_dim = W.shape
-    m = RestrictionMap(in_dim, out_dim, activation=activation)
+    m = RestrictionMap(in_dim, out_dim, activation="linear")
     with torch.no_grad():
         m.layers[0].weight.copy_(W)
         m.layers[0].bias.zero_() if b is None else m.layers[0].bias.copy_(b)
@@ -217,7 +217,6 @@ def library_heat(loop, cues, lr, steps1, steps2):
 
 def cues_of(draws, levels):
     """Held-out style cues of several draws: (cues, src, level, draw)."""
-    from . import protocol
     X = patterns.digits()
     cs, ss, ls, ds = [], [], [], []
     for d in draws:
@@ -229,7 +228,7 @@ def cues_of(draws, levels):
 
 
 def key(job):
-    c = ",".join(f"{a}={v:g}" for a, v in job["cell"].items())
+    c = ",".join(f"{a}={job['cell'][a]:g}" for a in GRID)
     k = f"{job['stage']}|{c}|b{job['budget']}|cont{int(job['cont'])}"
     return k + (f"|d{'-'.join(map(str, job['draws']))}" if job.get("draws") else "")
 
@@ -238,7 +237,6 @@ def run_job(job):
     """One cell on the selection draws (levels 4, 7, 10) or on the given held-out draws
     (levels 1-10): recall per (draw, level), and with `cont` the read-outs that change when
     phase 2 runs ten times longer."""
-    import time
     torch.set_num_threads(1)
     t0 = time.time()
     X = patterns.digits()
@@ -248,9 +246,8 @@ def run_job(job):
     cell = job["cell"]
     loop = Loop(X, rho=cell["rho"], lam=cell["lam"])
     lr = cell["mult"] / loop.curvature_bound()
-    steps = STEPS if job["budget"] == "short" else STEPS_LONG
     cont = job["cont"]
-    x, bits, bc, xc = heat(loop, cues, lr, steps, steps, cont=CONT * steps if cont else 0)
+    x, bits, bc, xc = heat(loop, cues, lr, STEPS, STEPS, cont=CONT * STEPS if cont else 0)
     finite = bool(torch.isfinite(x).all() and (not cont or torch.isfinite(xc).all()))
     hit = (bits == X[src]).all(1)
     changed = (bits != bc).any(1) if cont else torch.zeros(len(src), dtype=torch.bool)
@@ -260,7 +257,7 @@ def run_job(job):
             sel = (drw == d) & (lev == m)
             per[f"{d}|{m}"] = dict(recall=float(hit[sel].double().mean()),
                                    changed=int(changed[sel].sum()))
-    return dict(job, key=key(job), lr=lr, steps=steps, per=per, finite=finite,
+    return dict(job, key=key(job), lr=lr, steps=STEPS, per=per, finite=finite,
                 seconds=time.time() - t0)
 
 
@@ -278,63 +275,49 @@ def valid(rec):
     return rec["finite"] and worst_changed(rec) <= CHANGED_MAX and score(rec) > 0
 
 
-def select_job(cell, budget, cont):
-    return dict(stage="select", cell=cell, budget=budget, cont=cont)
+def cells():
+    return [dict(zip(GRID, v)) for v in itertools.product(*GRID.values())]
 
 
-def pick(have, grid, budget):
+def select_job(cell, cont):
+    """`budget` is always "short" (2000 + 2000 steps); it is part of the record keys."""
+    return dict(stage="select", cell=cell, budget="short", cont=cont)
+
+
+def pick(have):
     """(the pick's record | False if no cell is valid | None if a record is missing, the
-    cells examined [(cell, score, worst changed)], the next cells to validate).
+    cells examined [(cell, score, worst changed)], the jobs still needed).
 
     Cells are ranked by mean selection recall on the runs without the 10x check (ties to
     the smaller values in axis order, mult last); validity is read lazily, in that order,
-    from the runs with it."""
-    axes = list(grid)
+    from the runs with it, two cells at a time."""
+    axes = list(GRID)
     recs = []
-    for c in (dict(zip(axes, v)) for v in itertools.product(*grid.values())):
-        r = have.get(key(select_job(c, budget, False)))
+    for c in cells():
+        r = have.get(key(select_job(c, False)))
         if r is None:
-            return None, [], []
+            return None, [], [select_job(c, False) for c in cells()]
         recs.append(r)
     ranked = [r for r in sorted(recs, key=lambda r: (-score(r), tuple(r["cell"][a] for a in axes)))
               if r["finite"] and score(r) > 0]
     checked = []
     for i, r in enumerate(ranked):
-        v = have.get(key(select_job(r["cell"], budget, True)))
+        v = have.get(key(select_job(r["cell"], True)))
         if v is None:
-            return None, checked, [x["cell"] for x in ranked[i:i + 2]]
+            return None, checked, [select_job(x["cell"], True) for x in ranked[i:i + 2]]
         if valid(v):
             return v, checked, []
         checked.append((r["cell"], score(r), worst_changed(v)))
     return False, checked, []
 
 
-def _beyond(vals, picked):
-    """One rung beyond the picked edge (x the end ratio when both end values are positive,
-    + the end difference otherwise), or None at a domain end or an interior pick."""
-    vals = sorted(vals)
-    if len(vals) < 2 or picked not in (vals[0], vals[-1]):
-        return None
-    if picked == vals[-1]:
-        a, b = vals[-2], vals[-1]
-        return b * b / a if a > 0 else b + (b - a)
-    a, b = vals[0], vals[1]
-    if a == 0:
-        return None
-    return a * a / b
-
-
-def extended_grid(grid, pick_cell, done):
-    """The grid with one rung added beyond each edge the pick sits on, once per axis
-    (lam = 0 is a domain end; mult has no rung above 1.8)."""
-    out = {k: list(v) for k, v in grid.items()}
-    for ax, vals in grid.items():
-        if ax in done:
-            continue
-        nxt = _beyond(vals, pick_cell[ax])
-        if ax == "mult" and nxt is not None and nxt > max(vals):
-            nxt = None
-        if nxt is not None:
-            out[ax].append(nxt)
-            done.add(ax)
+def edges(cell):
+    """The axes on whose end of the grid `cell` sits, except lam = 0 (lam >= 0) and
+    mult = 1.8 (a rung above it would pass the gd stability limit mult = 2)."""
+    out = []
+    for ax, vals in GRID.items():
+        lo = cell[ax] == min(vals) and not (ax == "lam" and cell[ax] == 0)
+        hi = cell[ax] == max(vals) and ax != "mult"
+        if lo or hi:
+            out.append(ax)
     return out

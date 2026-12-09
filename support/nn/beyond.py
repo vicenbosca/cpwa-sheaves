@@ -6,7 +6,7 @@ backpropagation with Adam. Eighteen networks (`ROWS`), on four tasks (`ARCS`):
 
     depth     paraboloid, [2,25,1] to four hidden layers of 25, and widths 5 to 100
     variants  inputs of width 5 and 10 (target 2 mean(x^2) - 2/3), and [2,30,1] on 300
-              or 1200 training points drawn from ONE nested pool with one test split
+              or 1200 training points drawn from one nested pool with one test split
     saddle    x1^2 - x2^2 + sin(2 x1) / 2 on [2,30,1] and [2,10,8,1]
     blobs     K = 3, 4 classes of two antipodal Gaussian lobes each, softmax cross-entropy
               on the output edge, 300 / 600 / 600 train / validation / test
@@ -15,18 +15,17 @@ Regression runs 20000 steps and is scored by the final test MSE; classification 
 steps, records every 20, and is scored by the test cross-entropy at the step of lowest
 validation cross-entropy (accuracy at that step from a second run truncated there).
 
-SEEDS. Rank 5000-5002, screen 5100-5111, report 5200-5211, all initialization seeds (the
+Seeds: rank 5000-5002, screen 5100-5111, report 5200-5211, all initialization seeds (the
 data are one draw per network). A chosen cell must also be usable on seeds 42-44.
 
-THE STALK STEP is a fraction of the network's stability limit 2 / lambda_max, where
+The stalk step is a fraction of the network's stability limit 2 / lambda_max, where
 lambda_max is the largest eigenvalue of the Hessian of the training energy in the hidden
 stalks (input and output pinned), taken at the forward pass of each of the first 32
 training inputs, the maximum over them, and the median over twelve initializations
 (seeds 5300-5311). eta_A = round(fraction x limit, 8).
 
-SELECTING eta_A AND eta (`search`). Start from the fractions COARSE_FRAC (plus STALK_FRAC
-for the networks in an arc's `grid`, which an earlier, coarser search had already covered
-with them) and the map steps MAP_ABS. Each round: every cell on
+Selecting eta_A and eta (`search`). Start from the fractions COARSE_FRAC (plus STALK_FRAC
+for the networks in an arc's `grid`) and the map steps MAP_ABS. Each round: every cell on
 the rank band, ranked by median score among cells usable on all 3 seeds; the best LADDER
 on the screen band and the health seeds. A cell passes the screen when no run is unusable
 (failed or collapsed), all 12 are recorded, none of the health runs is unusable, and, on
@@ -36,7 +35,7 @@ then the lowest screen median, ladder position breaking ties. If the winner sits
 edge of either axis, that axis is extended by the next value of FRAC_LADDER / MAP_LADDER
 and the round repeats, at most MAX_ROUNDS times. A pick is settled when interior on both.
 
-SELECTING THE CONTROL (`control`), the same for every network. Backpropagation with Adam
+Selecting the control (`control`), the same for every network. Backpropagation with Adam
 (betas 0.9, 0.999); only the step is searched. Every step of CONTROL_LR on the rank band,
 ranked by median score among steps usable on all 3 seeds; the best LADDER screened as
 above (on regression, every passing step counts as interior). A pick at either end of the
@@ -44,14 +43,14 @@ searched steps adds the next value of LR_LADDER beyond it, screened directly on 
 screen and health seeds, and the screen repeats over every candidate, at most MAX_ROUNDS
 times; a pick is interior when it is at neither end.
 
-COLLAPSE. A regression run whose final training MSE is no lower than the variance of the
-training targets; a classification run whose validation minimum is at its first record,
-or whose accuracy is below COLLAPSE_ACC[K].
+Collapse: a regression run whose final training MSE is no lower than the variance of the
+training targets; a classification run whose validation minimum is at or before its first
+record after step 0, or whose accuracy is below COLLAPSE_ACC[K].
 
-COMPARISON (`table`). On the report band, per network: medians of each arm, and the
+Comparison (`table_rows`): on the report band, per network, the medians of each arm and the
 paired comparison of support.harness.paired (joint minus backprop on the raw score): an
 exact two-sided sign test with ties dropped, and a 95% percentile bootstrap interval on
-the median difference (2000 resamples, random.Random(0)). RESOLVED when p < 0.05 and the
+the median difference (2000 resamples, random.Random(0)). Resolved when p < 0.05 and the
 interval excludes 0. The ratio column is the median of the per-seed ratios joint/backprop.
 """
 
@@ -65,8 +64,8 @@ import time
 import torch
 
 from .. import harness as H
-from ..tasks import DTYPE, blobs_data, saddle
-from .arcs import _curves, _r6, _status, early_stop
+from ..tasks import blobs_data, regression_data, saddle
+from .arcs import early_stop, outcome, r6
 
 # ----------------------------------------------------------------------- the method
 
@@ -81,6 +80,7 @@ BANDS = {"rank": tuple(range(5000, 5003)),
          "report": tuple(range(5200, 5212))}
 HEALTH_SEEDS = (42, 43, 44)
 CALIB_BAND = tuple(range(5300, 5312))
+CALIB_INPUTS = 32
 
 LADDER = 4
 ROUGH_CAP = 1.5
@@ -148,17 +148,6 @@ def paraboloid_nd(X):
     return 2.0 * (X ** 2).mean(dim=-1, keepdim=True) - 2.0 / 3.0
 
 
-def regression_data_nd(func, *, dim=2, n_train=300, n_test=100, input_range=(-2.0, 2.0),
-                       noise_std=0.02, seed=42):
-    """Inputs uniform on [lo, hi]^dim, targets func(X) plus Gaussian noise."""
-    g = torch.Generator().manual_seed(seed)
-    n = n_train + n_test
-    lo, hi = input_range
-    X = torch.rand(n, dim, generator=g, dtype=DTYPE) * (hi - lo) + lo
-    Y = func(X) + torch.randn(n, func(X).shape[-1], generator=g, dtype=DTYPE) * noise_std
-    return X[:n_train], Y[:n_train], X[n_train:], Y[n_train:]
-
-
 def dims_for(arch):
     """The layer widths `arch` names, resolving the training-set-size names."""
     if arch in M_ARCHS:
@@ -182,19 +171,15 @@ def data(arc, arch):
     if ARCS[arc]["task"] == "multiclass":
         _DATA[ck] = blobs_data(dims[-1])
         return _DATA[ck]
-    din = dims[0]
-    if ARCS[arc]["target"] == "saddle":
-        func = saddle
-    else:
-        func = paraboloid_nd
+    func = saddle if ARCS[arc]["target"] == "saddle" else paraboloid_nd
     if arch in M_ARCHS:
         # M = 300 is the first 300 rows of the M = 1200 training set; the test split is shared
-        Xa, Ya, Xb, Yb = regression_data_nd(func, dim=din, n_train=M_POOL, n_test=100)
+        Xa, Ya, Xb, Yb = regression_data(func, dim=dims[0], n_train=M_POOL, n_test=100)
         m = train_size(arch)
         _DATA[ck] = ((Xa[:m], Ya[:m], Xb, Yb), None, None)
     else:
-        _DATA[ck] = (regression_data_nd(func, dim=din, n_train=train_size(arch),
-                                        n_test=100), None, None)
+        _DATA[ck] = (regression_data(func, dim=dims[0], n_train=train_size(arch),
+                                     n_test=100), None, None)
     return _DATA[ck]
 
 
@@ -217,20 +202,18 @@ def loss_for(arc):
 
 # ------------------------------------------------------------------------------ jobs
 
-def job(arc, arch, stalk, map_lr, seed, steps=None, every=None):
+def job(arc, arch, stalk, map_lr, seed):
     """One joint-diffusion run: gd stalks at `stalk` per pattern, Adam maps at `map_lr`."""
     spec = ARCS[arc]
     return ("joint", arc, arch, float(stalk), float(map_lr), int(seed),
-            int(spec["steps"] if steps is None else steps),
-            int(spec["every"] if every is None else every))
+            int(spec["steps"]), int(spec["every"]))
 
 
-def bp_job(arc, arch, opt, lr, seed, steps=None, every=None):
+def bp_job(arc, arch, opt, lr, seed):
     """One control run: backpropagation on the same network."""
     spec = ARCS[arc]
     return ("bp", arc, arch, str(opt), float(lr), int(seed),
-            int(spec["steps"] if steps is None else steps),
-            int(spec["every"] if every is None else every))
+            int(spec["steps"]), int(spec["every"]))
 
 
 def key(j):
@@ -257,7 +240,7 @@ def make_run(j):
                 {"arm": CONTROL, "optimizer": opt, "lr": lr})
     stalk, map_lr = j[3], j[4]
     M = train_test[0].shape[0]
-    # train_joint descends the MEAN pattern energy, so the per-pattern step is passed as M x
+    # train_joint descends the mean pattern energy, so the per-pattern step is passed as M x
     return ((lambda n: train_curve(dims, n, train_test, hidden_optimizer=STALK_FLOW,
                                    hidden_lr=stalk * M, map_optimizer=METHOD,
                                    map_lr=map_lr, map_hparams=MAP_HPARAMS,
@@ -267,51 +250,45 @@ def make_run(j):
 
 
 def run_one(j):
-    """Train one configuration and return its record (the worker entry point)."""
+    """Train one job and return its record (the worker entry point)."""
     from sheaf.network import forward
     arc, arch = j[1], j[2]
-    spec = ARCS[arc]
-    dims = dims_for(arch)
-    train_test, val, labels = data(arc, arch)
+    early = ARCS[arc]["early_stop"]
+    train_test, _, labels = data(arc, arch)
     steps, every, seed = j[-2], j[-1], j[-3]
     t0 = time.perf_counter()
     make, rates = make_run(j)
-    rec = {"key": key(j), "arc": arc, "arch": arch, "dims": dims, "seed": seed,
+    rec = {"key": key(j), "arc": arc, "arch": arch, "dims": dims_for(arch), "seed": seed,
            "steps": steps, "every": every, **rates}
     try:
         _, hist = make(steps)
     except (RuntimeError, ValueError) as exc:
         return rec | {"status": "error", "error": str(exc)[:200],
-                      "seconds": _r6(time.perf_counter() - t0)}
-
-    keys = ("train", "test", "val") if val is not None else ("train", "test")
-    rec |= {"status": _status(hist, keys), "step": hist["step"],
-            "train": _r6(hist["train"][-1]), "test": _r6(hist["test"][-1]),
-            **_curves(hist, keys)}
-    if spec["early_stop"] and rec["status"] == "ok":
+                      "seconds": r6(time.perf_counter() - t0)}
+    rec |= outcome(hist)
+    if early and rec["status"] == "ok":
         ce, at = early_stop(hist)
-        # the network AT the stop, from a second run of the same seed truncated there
+        # the network at the stop, from a second run of the same seed truncated there
         sh_at, _ = make(max(at, 1))
         X = train_test[2]
         acc = (forward(sh_at, X).detach().argmax(-1) == labels).double().mean().item()
-        rec |= {"score": _r6(ce), "stop": int(at), "acc": _r6(acc)}
+        rec |= {"score": r6(ce), "stop": int(at), "acc": r6(acc)}
     else:
         rec["score"] = rec["test"]
-        if not spec["early_stop"]:
-            rec["baseline"] = _r6(float(train_test[1].var(unbiased=False).item()))
-    rec["seconds"] = _r6(time.perf_counter() - t0)
+        if not early:
+            # the variance of the training targets, which `collapsed` compares against
+            rec["baseline"] = r6(float(train_test[1].var(unbiased=False).item()))
+    rec["seconds"] = r6(time.perf_counter() - t0)
     return rec
 
 
 def collapsed(rec):
-    """A run that failed to learn without failing outright (see the module docstring)."""
+    """A run that finished without learning (see the module docstring)."""
     if rec.get("status") != "ok":
         return False
     if rec.get("stop") is not None:
-        step = rec.get("step") or []
-        first = step[1] if len(step) > 1 else rec.get("every", 25)
-        floor = COLLAPSE_ACC.get(rec["dims"][-1], 0.5)
-        return H.degenerate(rec, first_record=first, min_acc=floor)
+        return H.degenerate(rec, first_record=rec["every"],
+                            min_acc=COLLAPSE_ACC[rec["dims"][-1]])
     base, train = rec.get("baseline"), rec.get("train")
     return base is not None and train is not None and train >= base
 
@@ -335,14 +312,14 @@ def training_lmax(sheaf, x):
     return float(torch.linalg.eigvalsh(L[d0:end, d0:end])[-1])
 
 
-def stability_limit(arc, arch, seeds=CALIB_BAND, n_inputs=32):
-    """{"limit": median over `seeds` of 2 / max over the first `n_inputs` training inputs
-    of training_lmax, at the initialization of each seed; plus the spread}."""
+def stability_limit(arc, arch):
+    """{"limit": median over CALIB_BAND of 2 / max over the first CALIB_INPUTS training
+    inputs of training_lmax, at the initialization of each seed; plus the spread}."""
     from sheaf.network import feedforward_sheaf
     dims = dims_for(arch)
-    X = data(arc, arch)[0][0][:n_inputs]
+    X = data(arc, arch)[0][0][:CALIB_INPUTS]
     lims = []
-    for s in seeds:
+    for s in CALIB_BAND:
         torch.manual_seed(s)
         sh = feedforward_sheaf(dims)
         lims.append(2.0 / max(training_lmax(sh, X[i:i + 1]) for i in range(X.shape[0])))
@@ -352,24 +329,20 @@ def stability_limit(arc, arch, seeds=CALIB_BAND, n_inputs=32):
 
 # --------------------------------------------------------------------------- records
 
-class MissingRecords(KeyError):
-    pass
-
-
 EXTRA = ("controls_unified.jsonl.gz",)      # runs of every arc, filtered by key
 
 
 class Records:
     """The runs, per arc, from `read` folders (each may hold <arc>.jsonl.gz, <arc>.jsonl
     and the files of EXTRA). With `write` set, `run` executes what is missing into
-    write/<arc>.jsonl; without it, a missing record raises MissingRecords, which is how a
-    selection is replayed from stored records alone. `used` collects every key read."""
+    write/<arc>.jsonl; without it, a missing record raises KeyError, so a selection can be
+    replayed from the records alone."""
 
     def __init__(self, read=(), write=None, workers=1, quiet=False):
         self.read = [pathlib.Path(p) for p in read]
         self.write = None if write is None else pathlib.Path(write)
         self.workers, self.quiet = workers, quiet
-        self._have, self.used = {}, set()
+        self._have = {}
 
     def have(self, arc):
         if arc not in self._have:
@@ -386,12 +359,10 @@ class Records:
 
     def run(self, arc, jobs, label):
         have = self.have(arc)
-        jobs = list(jobs)
-        self.used.update(key(j) for j in jobs)
         missing = [j for j in jobs if key(j) not in have]
         if missing and self.write is None:
-            raise MissingRecords(f"{len(missing)} records missing for {label}, e.g. "
-                                 f"{key(missing[0])}")
+            raise KeyError(f"{len(missing)} records missing for {label}, e.g. "
+                           f"{key(missing[0])}")
         if missing:
             self.write.mkdir(parents=True, exist_ok=True)
             have |= H.run(missing, label, self.workers, self.write / f"{arc}.jsonl",
@@ -405,43 +376,33 @@ class Records:
 
 # -------------------------------------------------------------------- shared rules
 
-def ladder(scored, keep=LADDER):
-    """Best-first candidates from {cell: score}, dropping cells that failed anywhere."""
+def ladder(scored):
+    """The best LADDER cells of {cell: score}, best first, skipping cells scored None."""
     ok = [(s, c) for c, s in scored.items() if s is not None]
-    return [c for _, c in sorted(ok, key=lambda t: (t[0], str(t[1])))][:keep]
+    return [c for _, c in sorted(ok, key=lambda t: (t[0], str(t[1])))][:LADDER]
 
 
-def _screen(have, arc, mk, cands, band):
-    """The screen over candidate cells; returns [(median, censored, position, cell)]
-    for the cells that pass, and the printed rows."""
+def _screen(have, arc, mk, cands):
+    """[(median, 0 if interior else 1, position, cell)] for the candidate cells that pass
+    the screen; mk(cell, seed) is the job of a cell at a seed."""
     spec = ARCS[arc]
-    passing, rows = [], []
+    passing = []
     for pos, c in enumerate(cands):
-        js = [mk(c, s) for s in band]
+        js = [mk(c, s) for s in BANDS["screen"]]
         v, bad = H.cell(have, js, key=key, field="score", reject=collapsed)
         rough = H.median_roughness(have, js, key=key)
-        hj = [mk(c, s) for s in HEALTH_SEEDS]
-        _, hbad = H.cell(have, hj, key=key, field="score", reject=collapsed)
-        why = []
-        if bad:
-            why.append(f"unusable {bad}")
-        if len(v) < len(band):
-            why.append(f"only {len(v)}/{len(band)}")
-        if spec["reject_rough"] and rough is not None and rough > ROUGH_CAP:
-            why.append(f"rough {rough:.2f}")
-        if hbad:
-            why.append(f"health {hbad}")
+        _, hbad = H.cell(have, [mk(c, s) for s in HEALTH_SEEDS], key=key, field="score",
+                         reject=collapsed)
+        if (bad or len(v) < len(js) or hbad
+                or (spec["reject_rough"] and rough is not None and rough > ROUGH_CAP)):
+            continue
         interior = True
         if spec["early_stop"]:
             stops = [have[key(j)]["stop"] for j in js
                      if have.get(key(j), {}).get("stop") is not None]
             interior = bool(stops) and H.median(stops) <= 0.8 * spec["steps"]
-        med = H.median(v) if v else None
-        rows.append(f"    {str(c):28s} screen {'n/a' if med is None else f'{med:.5f}'}  "
-                    f"{'PASS' if not why else 'reject: ' + '; '.join(why)}")
-        if not why:
-            passing.append((med, 0 if interior else 1, pos, c))
-    return passing, rows
+        passing.append((H.median(v), 0 if interior else 1, pos, c))
+    return passing
 
 
 def _best(passing):
@@ -455,7 +416,10 @@ def control(rec, arc):
     """The control of every network of `arc` (module docstring). Returns
     {arch: {"chosen", "candidates", "grid", "interior", "rounds"}}."""
     archs = ARCS[arc]["archs"]
-    bp = lambda a, lr, s: bp_job(arc, a, "adam", lr, s)        # noqa: E731
+
+    def bp(a, lr, s):
+        return bp_job(arc, a, "adam", lr, s)
+
     have = rec.run(arc, [bp(a, lr, s) for a in archs for lr in CONTROL_LR
                          for s in BANDS["rank"]], f"{arc} control: rank")
     cands = {}
@@ -474,7 +438,10 @@ def control(rec, arc):
                        f"{arc} control: screen round {rnd}")
         grow = False
         for a in archs:
-            lr = _control_pick(have, arc, a, cands[a])
+            best = _best(_screen(have, arc, lambda lr, s: bp(a, lr, s), cands[a]))
+            if best is None:
+                raise RuntimeError(f"no control step for {arc} {a} passed the screen")
+            lr = best[3]
             lo, hi = lrs[a][0], lrs[a][-1]
             edge = lr in (lo, hi)
             out[a] = {"chosen": ["adam", lr], "candidates": sorted(cands[a]),
@@ -489,29 +456,6 @@ def control(rec, arc):
         if not grow:
             break
     return out
-
-
-def _control_pick(have, arc, a, lrs):
-    """The screen over Adam steps; ties in median broken by the order of `lrs`."""
-    spec = ARCS[arc]
-    passing = []
-    for lr in lrs:
-        js = [bp_job(arc, a, "adam", lr, s) for s in BANDS["screen"]]
-        v, bad = H.cell(have, js, key=key, field="score", reject=collapsed)
-        rough = H.median_roughness(have, js, key=key)
-        _, hbad = H.cell(have, [bp_job(arc, a, "adam", lr, s) for s in HEALTH_SEEDS],
-                         key=key, field="score", reject=collapsed)
-        why = bool(bad) or len(v) < len(js) or bool(hbad) or (
-            spec["reject_rough"] and rough is not None and rough > ROUGH_CAP)
-        interior = True
-        if spec["early_stop"]:
-            stops = [have[key(j)]["stop"] for j in js if have.get(key(j), {}).get("stop")]
-            interior = bool(stops) and H.median(stops) <= 0.8 * spec["steps"]
-        if not why:
-            passing.append((H.median(v) if v else None, 0 if interior else 1, lr))
-    inter = [t for t in passing if t[1] == 0]
-    best = min(inter or passing, key=lambda t: (t[1], t[0])) if passing else None
-    return None if best is None else best[2]
 
 
 # -------------------------------------------------------------- the joint search
@@ -571,9 +515,8 @@ def search(rec, arc, archs, limits):
         for a in live:
             st = state[a]
             st["rounds"] = rnd
-            passing, rows = _screen(have, arc, lambda c, s: job(arc, a, c[0], c[1], s),
-                                    ladders[a], screen_band)
-            best = _best(passing)
+            best = _best(_screen(have, arc, lambda c, s: job(arc, a, c[0], c[1], s),
+                                 ladders[a]))
             c, med = (best[3], best[0]) if best else (None, None)
             st["chosen"], st["median"] = (list(c) if c else None), med
             if c is None:
@@ -603,15 +546,15 @@ def search(rec, arc, archs, limits):
 
 # ------------------------------------------------------------------- the report
 
-def report_jobs(picks, band=BANDS["report"]):
-    """{arc: [jobs]}: the joint pick and the control of every row, on `band`."""
+def report_jobs(picks):
+    """{arc: [jobs]}: the joint pick and the control of every row, on the report band."""
     out = {}
     for _, rows in ROWS:
         for arc, a, _ in rows:
             m, c = joint_cell(picks, arc, a), control_cell(picks, arc, a)
             out.setdefault(arc, []).extend(
-                [job(arc, a, m[0], m[1], s) for s in band]
-                + [bp_job(arc, a, c[0], c[1], s) for s in band])
+                [job(arc, a, m[0], m[1], s) for s in BANDS["report"]]
+                + [bp_job(arc, a, c[0], c[1], s) for s in BANDS["report"]])
     return out
 
 
@@ -623,20 +566,20 @@ def control_cell(picks, arc, arch):
     return picks["control"][arc][arch]["chosen"]
 
 
-def table_rows(rec, picks, band=BANDS["report"]):
+def table_rows(rec, picks):
     """One dict per row of tab:nn-beyond, from the report-band records."""
     out = []
     for group, rows in ROWS:
         for arc, a, label in rows:
             m, c = joint_cell(picks, arc, a), control_cell(picks, arc, a)
-            mj = [job(arc, a, m[0], m[1], s) for s in band]
-            cj = [bp_job(arc, a, c[0], c[1], s) for s in band]
+            mj = [job(arc, a, m[0], m[1], s) for s in BANDS["report"]]
+            cj = [bp_job(arc, a, c[0], c[1], s) for s in BANDS["report"]]
             have = rec.run(arc, mj + cj, f"{arc} {a} report")
             vm, bm = H.cell(have, mj, key=key, field="score", reject=collapsed)
             vc, bc = H.cell(have, cj, key=key, field="score", reject=collapsed)
             pr = H.paired(have, cj, mj, key=key, field="score", reject=collapsed)
             resolved = pr["p"] < 0.05 and pr["resolved"]
-            verdict = "RESOLVED" if resolved else "CI-only" if pr["resolved"] else "unresolved"
+            verdict = "resolved" if resolved else "CI-only" if pr["resolved"] else "unresolved"
             winner = ("joint" if pr["median"] < 0 else "backprop") if resolved else None
             out.append({"group": group, "arc": arc, "arch": a, "label": label,
                         "eta_A": m[0], "eta": m[1], "control": list(c),

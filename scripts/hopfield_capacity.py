@@ -11,19 +11,19 @@ Runs (resumable JSONL in --out, default out/hopfield_capacity/):
     heldout    each pick on the held-out draws 59200-59229, with the 10x check and per-cue
                arrays
     baselines  the projection and Hebbian rules on the same libraries and cues
-    hull       whether 0 lies in conv{xi^k}, exactly, for every held-out library with P > N
+    hull       whether 0 lies in conv{xi^k} (NNLS), for every held-out library with P > N
     traj       the largest |z_k|, sum_k |z_k| and |x_i| over every step, two draws per P > N
 
-From records (--records DIR, default data/hopfield/capacity/, the shipped records):
+From records (--records DIR, default data/hopfield/capacity/):
     summary    summary.json and baselines_summary.json -> --out
     report     every number the appendix quotes -> --out/report.md
     figures    fig_hopfield_capacity -> figures/
     replay     the selection re-derived from the records: both passes, every pick
 
-Verification (training, about two minutes):
+Verification (training):
     check      re-run a held-out draw (P = 64, with the 10x check), one selection cell (its
                rank and 10x runs), one baseline draw per rule, the P = 64 hull row and one
-               trajectory, and compare every field with the shipped records
+               trajectory, and compare every field with the records
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import shutil
 import sys
 import time
 
@@ -44,13 +45,6 @@ from support.hopfield import capacity as C            # noqa: E402
 DATA = ROOT / "data" / "hopfield" / "capacity"
 OUT = ROOT / "out" / "hopfield_capacity"
 FILES = ("select", "heldout", "baselines", "traj")
-
-
-def records(rdir, name):
-    """{key: record} of <name>.jsonl in a run directory, or <name>.jsonl.gz shipped."""
-    rdir = pathlib.Path(rdir)
-    plain = rdir / f"{name}.jsonl"
-    return H.load(plain if plain.exists() else rdir / f"{name}.jsonl.gz")
 
 
 def load_json(rdir, name):
@@ -121,12 +115,12 @@ def traj(args):
 # ------------------------------------------------------------------------ from records
 
 def summaries(rdir):
-    ho = records(rdir, "heldout")
+    ho = H.records(rdir, "heldout")
     picks = load_json(rdir, "picks.json")
     hull_rows = load_json(rdir, "hull.json")
-    traj_recs = list(records(rdir, "traj").values())
+    traj_recs = list(H.records(rdir, "traj").values())
     summ = C.capacity_summary(ho, picks, hull_rows, traj_recs)
-    base = C.baselines_summary(list(records(rdir, "baselines").values()), summ["cells"])
+    base = C.baselines_summary(list(H.records(rdir, "baselines").values()), summ["cells"])
     return summ, base
 
 
@@ -145,21 +139,17 @@ def numbers(summ, base):
     heb = {P: base["rows"][f"hebbian|{P}"]["recall"]["mean"] for P in C.PS}
     hull_rows = summ["hull"]["rows"]
     return dict(
-        picks={P: row(P)["pick"] for P in C.PS},
-        recall={P: row(P)["recall"]["mean"] for P in C.PS},
         p_half=summ["p_c"]["capwall"][1], p_half_nearest=summ["p_c"]["nearest"][1],
         max_gap_to_nearest=max(gap.values()), gap_at=max(gap, key=gap.get),
         zmax_median={P: row(P)["zmax_median"] for P in C.PS},
         absx_mean={P: row(P)["absx_mean"] for P in C.PS},
-        collapsed={P: row(P)["collapsed"] for P in C.PS},
         projection=proj, hebbian=heb, hebbian_max=base["hebbian_max_mean"],
         projection_rank={P: base["rows"][f"projection|{P}"]["rank"] for P in C.PS},
         projection_max_abs_w={P: base["rows"][f"projection|{P}"]["max_abs_w"] for P in C.PS},
         hull_inside={int(P): r["inside"] for P, r in hull_rows.items()},
         traj_max=dict(zmax=max(t["zmax"] for t in summ["traj"]),
                       z1max=max(t["z1max"] for t in summ["traj"]),
-                      xmax=max(t["xmax"] for t in summ["traj"])),
-        changed_worst={P: row(P)["changed_worst_draw"] for P in C.PS})
+                      xmax=max(t["xmax"] for t in summ["traj"])))
 
 
 def report(args):
@@ -194,7 +184,7 @@ def report(args):
           + "; largest |W_ij| " + ", ".join(f"{P}: {n['projection_max_abs_w'][P][1]:.2g}"
                                             for P in C.PS) + ".",
           f"- Hebbian rule: largest mean recall {n['hebbian_max']:.4f}.",
-          "- 0 in conv{xi^k} (held-out libraries, exact NNLS certificates): "
+          "- 0 in conv{xi^k} (held-out libraries, NNLS certificates): "
           + ", ".join(f"P = {P}: {r['inside']}/30" for P, r in hr.items()) + ".",
           f"- Trajectory bounds over every step (2 draws per P > 25): max |z_k| "
           f"{n['traj_max']['zmax']:.3f}, max sum |z_k| {n['traj_max']['z1max']:.3f}, max |x_i| "
@@ -207,69 +197,69 @@ def report(args):
 
 
 def figures(args):
+    from support.hopfield import figures as F
     summ, base = summaries(args.records)
-    C.figure(summ, base)
+    F.capacity(summ, base)
     print("-> figures/fig_hopfield_capacity")
 
 
 def replay(args):
-    have = records(args.records, "select")
-    shipped = load_json(args.records, "picks.json")
+    have = H.records(args.records, "select")
+    recorded = load_json(args.records, "picks.json")
     ok = True
     for P in args.P:
         (_, x1), (_, x5) = C.history(have, P)
         got = C.final(have, P)
-        same = got == shipped[f"n25|capwall|{P}"]
+        same = got == recorded[f"n25|capwall|{P}"]
         ok &= same
         print(f"  P {P:5d}: pass 1 extends {x1}, pass 2 {x5}; pick {got['pick']}: "
-              f"{'IDENTICAL to the recorded pick' if same else 'DIFFERS'}")
-    print("REPLAY PASSED" if ok else "REPLAY FAILED")
+              f"{'identical to the recorded pick' if same else 'DIFFERS'}")
+    print("replay PASSED" if ok else "replay FAILED")
     return ok
 
 
 # ---------------------------------------------------------------------------- check
 
-def _cmp(label, new, old, skip=("seconds",)):
-    diff = [k for k in old if k not in skip and new.get(k) != old[k]]
-    print(f"  {label:55s} {'identical' if not diff else 'DIFFERS in ' + ', '.join(diff)}")
-    return not diff
-
-
 def check(args):
-    from support.hopfield import capacity as C_  # noqa: F401  (workers import it)
     work = args.out / "check"
-    work.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
     picks = load_json(args.records, "picks.json")
     ok = True
     t0 = time.time()
-    sel, ho = records(args.records, "select"), records(args.records, "heldout")
+    sel, ho = H.records(args.records, "select"), H.records(args.records, "heldout")
     cell = picks["n25|capwall|64"]["pick"]
     jobs = [C.job(64, cell, C.HELDOUT[0], cont=True, cues_out=True),
             C.job(64, cell, C.SELECT[0], cont=False), C.job(64, cell, C.SELECT[0], cont=True)]
     have = H.run(jobs, "check runs", args.workers, work / "runs.jsonl",
                  key=lambda j: j["key"], fn=C.run_one)
     for j in jobs:
-        ok &= _cmp(j["key"], have[j["key"]], (ho | sel)[j["key"]])
-    base = records(args.records, "baselines")
+        ok &= H.same(j["key"], have[j["key"]], (ho | sel)[j["key"]])
+    base = H.records(args.records, "baselines")
     for rule in C.RULES:
         k = C.baseline_key(rule, 32, C.HELDOUT[0])
-        ok &= _cmp(k, C.baseline_one(dict(rule=rule, P=32, draw=C.HELDOUT[0])), base[k])
+        ok &= H.same(k, C.baseline_one(dict(rule=rule, P=32, draw=C.HELDOUT[0])), base[k])
     row = C.hull_row(64)
     want = load_json(args.records, "hull.json")["rows"]["64"]
-    ok &= _cmp("hull P = 64 (30 libraries)", row, want)
+    ok &= H.same("hull P = 64 (30 libraries)", row, want)
     tj = C.traj_job(32, picks["n25|capwall|32"]["pick"], C.HELDOUT[0])
-    ok &= _cmp(tj["key"], C.traj_one(tj), records(args.records, "traj")[tj["key"]])
-    print(f"CHECK {'PASSED' if ok else 'FAILED'} ({time.time() - t0:.0f}s)")
+    ok &= H.same(tj["key"], C.traj_one(tj), H.records(args.records, "traj")[tj["key"]])
+    print(f"check {'PASSED' if ok else 'FAILED'} ({time.time() - t0:.0f}s)")
     return ok
 
 
 # ------------------------------------------------------------------------------ CLI
 
+STAGES = {"select": select, "heldout": heldout, "baselines": baselines, "hull": hull,
+          "traj": traj, "summary": summary, "report": report, "figures": figures,
+          "replay": replay, "check": check}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__)
-    ap.add_argument("stages", nargs="+")
+    ap.add_argument("stages", nargs="+", choices=STAGES, metavar="stage")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--records", type=pathlib.Path, default=DATA)
     ap.add_argument("--out", type=pathlib.Path, default=OUT)
@@ -278,17 +268,8 @@ def main(argv=None):
     args.out.mkdir(parents=True, exist_ok=True)
     H.single_thread()
     ok = True
-    stages = {"select": select, "heldout": heldout, "baselines": baselines, "hull": hull,
-              "traj": traj, "summary": summary, "report": report, "figures": figures}
     for stage in args.stages:
-        if stage in stages:
-            stages[stage](args)
-        elif stage == "replay":
-            ok &= replay(args)
-        elif stage == "check":
-            ok &= check(args)
-        else:
-            sys.exit(f"unknown stage {stage!r}")
+        ok &= STAGES[stage](args) is not False
     return 0 if ok else 1
 
 

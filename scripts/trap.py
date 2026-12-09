@@ -13,8 +13,8 @@
     constants  c1 / kappa for Momentum (underdamped below 16) and c2 / c1 for Adam (the
                mechanical energy decreases for c2 / c1 <= 4)
 
-Every stage asserts the paper's statement and exits 1 if it does not hold. It trains nothing
-that needs recording: the whole script runs in about ten minutes on one core.
+Every stage asserts the paper's statement and exits 1 if it does not hold. Nothing is
+recorded.
 """
 
 from __future__ import annotations
@@ -39,17 +39,13 @@ TABLE = {"heat flow": ("gd", 0.03, None, None, None),
          "RMSProp": ("rmsprop", 0.012, None, 0.999, 1e-8),
          "Adam": ("adam_nobc", 0.03, 0.9, 0.999, 1e-8)}
 REACHES = {"heat flow": 2, "Momentum": 7, "RMSProp": 2, "Adam": 7}
-# the exact settings the figures use (PyTorch's momentum step lr = eta (1 - beta))
-FIGURE = {"heat flow": dict(optimizer="gd", lr=0.03),
-          "Momentum": dict(optimizer="momentum", lr=0.0065, momentum=0.9),
-          "RMSProp": dict(optimizer="rmsprop", lr=0.012, alpha=0.999, eps=1e-8),
-          "Adam": dict(optimizer="adam_nobc", lr=0.03, betas=(0.9, 0.999), eps=1e-8)}
 
 
 def settings(name, r):
-    """infer's settings for Delta t / r at fixed kappa, c1, c2 (r = 1: the figure's)."""
+    """infer's settings for Delta t / r at fixed kappa, c1, c2. At r = 1 they are
+    toy.TRAP_FLOWS, the settings as written (see the note there)."""
     if r == 1:
-        return FIGURE[name]
+        return toy.TRAP_FLOWS[name]
     opt, eta, b1, b2, eps = TABLE[name]
     eta, b1 = eta / r, None if b1 is None else 1 - (1 - b1) / r
     b2 = None if b2 is None else 1 - (1 - b2) / r
@@ -79,7 +75,7 @@ def outcomes():
           f"reaches  |last - limit|  max |x|  on a kink")
     for name in TABLE:
         t0 = time.time()
-        runs = toy.flow(sheaf, toy.TRAP_STARTS, STEPS, **FIGURE[name])     # (T, 7, 2)
+        runs = toy.flow(sheaf, toy.TRAP_STARTS, STEPS, **toy.TRAP_FLOWS[name])     # (T, 7, 2)
         pat = pattern(runs[-1])
         lims = [toy.GLOBAL_SECTION if c == "G" else toy.TRAP_MIN for c in pat]
         dist = max(np.linalg.norm(runs[-1, b] - lims[b]) for b in range(len(pat)))

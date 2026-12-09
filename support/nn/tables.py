@@ -1,11 +1,11 @@
-"""tab:nn-hyper and tab:nn-results, computed from the recorded runs (no torch).
+"""tab:nn-hyper and tab:nn-results from the recorded runs.
 
-    hyper()               the step sizes of every arm in the paper's form: eta_A on the
+    hyper()               the step sizes of every arm as the paper gives them: eta_A on the
                           0-cochains (per training point) and eta on the maps, Momentum in
                           the moving-average form eta = lr / (1 - beta)
     results(have)         per column (task, depth): median and quartiles of the held-out
-                          score per arm, the best median, the BOLD set -- the best arm and
-                          every arm not resolved against it -- and every pairwise sign test
+                          score per arm, the best median, the bold set (the best arm and
+                          every arm not resolved against it) and every pairwise sign test
     latex_hyper / latex_results   the two tables' rows as printed in the paper
 
 Scores: regression, the final test MSE at 20000 steps; classification, the test
@@ -23,14 +23,8 @@ from .. import harness as H
 from . import arcs as A
 from . import protocol as P
 
-NAME = {"gd": "Gradient descent", "momentum": "Momentum", "rmsprop": "RMSProp",
-        "adam": "Adam", "backprop": "Backpropagation"}
 COLUMNS = (("regression", "1H"), ("regression", "2H"),
            ("classification", "1H"), ("classification", "2H"))
-
-
-def cellspec(c):
-    return tuple(c) if isinstance(c, (list, tuple)) else (c,)
 
 
 def hyper():
@@ -40,16 +34,16 @@ def hyper():
         dt = P.ARCS[arc]["archs"][arch][1]
         row = {}
         for arm in P.METHODS:
-            stalk, lr = P.absolute_rates(dt, *P.SHIPPED[arc][arch][arm])
+            stalk, lr = P.absolute_rates(dt, *P.PAPER[arc][arch][arm])
             beta = P.MAP_HPARAMS[arm].get("momentum")
             row[arm] = (stalk, lr / (1 - beta) if beta else lr)
-        row[P.CONTROL] = P.SHIPPED[arc][arch][P.CONTROL]
+        row[P.CONTROL] = P.PAPER[arc][arch][P.CONTROL]
         out[(arc, arch)] = row
     return out
 
 
 def jobs(arc, arch, arm):
-    return [A.arm_job(arc, arch, arm, cellspec(P.SHIPPED[arc][arch][arm]), s)
+    return [A.arm_job(arc, arch, arm, P.paper_cell(arc, arch, arm), s)
             for s in P.ARCS[arc]["bands"]["report"]]
 
 
@@ -100,7 +94,8 @@ def find_pair(res, arc, arch, a, b):
 # --------------------------------------------------------------------------- printing
 
 def tex_num(v):
-    """1 -> 1.0, 0.15 -> 0.15, 2.5e-4 -> 2.5\\cdot10^{-4}, 1e-3 -> 10^{-3}."""
+    """A step size as tab:nn-hyper prints it: 1.0, 0.15, 2.5\\cdot10^{-4}, 10^{-3}."""
+    v = float(f"{v:.6g}")
     if v >= 1 and v == int(v):
         return f"{v:.1f}"
     if v >= 0.01:
@@ -120,7 +115,7 @@ def latex_hyper():
                 cells += ["--", f"${tex_num(h[col][arm])}$"]
             else:
                 cells += [f"${tex_num(x)}$" for x in h[col][arm]]
-        lines.append(f"{NAME[arm]} & " + " & ".join(cells) + " \\\\")
+        lines.append(f"{P.NAME[arm]} & " + " & ".join(cells) + " \\\\")
     return lines
 
 
@@ -137,7 +132,7 @@ def latex_results(res):
             med, lo, hi = printed(res[col]["rows"][arm])
             m = f"\\textbf{{{med}}}" if arm in res[col]["bold"] else f"${med}$"
             cells.append(f"{m} {{\\scriptsize$[{lo}, {hi}]$}}")
-        lines.append(f"{NAME[arm]} & " + " & ".join(cells) + " \\\\")
+        lines.append(f"{P.NAME[arm]} & " + " & ".join(cells) + " \\\\")
     return lines
 
 
@@ -150,14 +145,14 @@ def markdown(res):
             r = res[col]["rows"][arm]
             b = "**" if arm in res[col]["bold"] else ""
             cells.append(f"{b}{r['median']:.4g}{b} [{r['q25']:.4g}, {r['q75']:.4g}]")
-        out.append(f"| {NAME[arm]} | " + " | ".join(cells) + " |")
+        out.append(f"| {P.NAME[arm]} | " + " | ".join(cells) + " |")
     out.append("")
     for col in COLUMNS:
-        out.append(f"{col[0]} {col[1]}: best {NAME[res[col]['best']]}; sign tests "
+        out.append(f"{col[0]} {col[1]}: best {P.NAME[res[col]['best']]}; sign tests "
                    "(wins a / wins b / n, p):")
         for pr in res[col]["pairs"]:
             out.append(f"- {pr['a']} vs {pr['b']}: {pr['a_wins']}/{pr['b_wins']}/{pr['n']}, "
-                       f"p = {pr['p']:.3g}{'  RESOLVED' if pr['resolved'] else ''}")
+                       f"p = {pr['p']:.3g}{'  resolved' if pr['resolved'] else ''}")
         if col[0] == "classification":
             out.append("- median accuracy: " + ", ".join(
                 f"{a} {res[col]['rows'][a]['acc']:.3f}" for a in P.ARMS))

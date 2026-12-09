@@ -3,18 +3,18 @@
 
     python scripts/nn_numerics.py <stage> [<stage> ...] [--workers N] [--records DIR] [--seeds N]
 
-All runs are regression runs of tab:nn-hyper at the shipped cells (support/nn/protocol.py
-SHIPPED), 20000 steps. Records are appended to out/nn_numerics/<name>.jsonl, resumable.
+All runs are regression runs of tab:nn-hyper at the paper's cells (support/nn/protocol.py
+PAPER), 20000 steps. Records are appended to out/nn_numerics/<name>.jsonl, resumable.
 
 Run stages                                                         full cost (CPU-h)
-  bias            E1: Adam on the maps without bias correction, the shipped     0.8
-                  Adam cells, seeds 200-229, both depths (60 runs)
+  bias            E1: Adam on the maps without bias correction, at the Adam     0.8
+                  cells, seeds 200-229, both depths (60 runs)
   update          E2: the simultaneous update (both gradients at the same       1.9
                   state), all four map optimizers, seeds 200-229 (240 runs)
-  gap             the relaxation-gap probe, shipped cells, seeds 200-204       7.8
+  gap             the relaxation-gap probe, seeds 200-204                       7.8
                   (40 runs; the 2H ones solve the stalks at 60 checkpoints)
-  norms2h         the 2H shipped runs' layer norms, seeds 200-204 (20 runs)     1.2
-  relaxed1h-tune  the relaxed 1H arm's map rate, by the sweep's protocol        5
+  norms2h         the 2H runs' layer norms, seeds 200-204 (20 runs)             1.2
+  relaxed1h-tune  the relaxed 1H arm's map rate (support/nn/relaxed.py tune)    5
   relaxed1h       its report runs on seeds 200-229 (with maps and unit states), 2.5
                   and the lagged 1H runs' norms on the same seeds (240 runs)
   relaxed2h-tune  the relaxed 2H arm's map rate                                 60
@@ -22,15 +22,17 @@ Run stages                                                         full cost (CP
 
 Reading stages
   report  every D.2 number, from the records in --records (default data/nn/numerics, the
-          shipped records; out/nn_numerics after re-running) -> out/nn_numerics/report.md.
+          recorded runs; out/nn_numerics after re-running) -> out/nn_numerics/report.md.
           Also replays both relaxed arms' rate selection from their records and checks it
           lands on the recorded picks.
   check   re-runs one or two runs per stage into out/nn_numerics/check/ (about 5 minutes on
-          two workers) and compares them field by field with the shipped records.
+          two workers) and compares them field by field with the recorded runs.
+
+--seeds N keeps the first N seeds of each band in the run stages other than the -tune ones.
 
 How each number is computed:
-  * bias / update: paired by seed with the stored shipped run (data/.../reference), on the
-    final test MSE; a pair counts only when both runs are usable (finite, not diverged, not
+  * bias / update: paired by seed with the recorded run at the paper's cell (reference), on
+    the final test MSE; a pair counts only when both runs are usable (finite, not diverged, not
     collapsed); "better" = strictly lower; p = exact two-sided sign test, ties dropped.
   * relaxation gap: at k = 20000, per seed, median over the 300 training patterns of
     Psi_m(A_k) - Psi_m(A*) divided by the median of Psi_m(A_k) (A* the exact minimizer at
@@ -40,7 +42,7 @@ How each number is computed:
   * ||W2||^2 at 1H: the lagged runs' value at k = 20000, median over seeds 200-229, beside
     2 / eta_A - 1.
   * relaxed arms: increase of ||W_l||^2 over k = 10000 -> 20000, per seed; test MSE paired
-    with the shipped runs. The cancellation (1H, gd and momentum): over k = 10000 -> 20000,
+    with the recorded runs. The cancellation (1H, gd and momentum): over k = 10000 -> 20000,
     the change of the training predictions splits into dW2 at the k = 10000 features plus
     the feature change times W2(20000); their cosine, median over seeds. The units (1H
     RMSProp and Adam; 2H output layer): the share of the growth of sum_i v_i^2 (v the
@@ -50,6 +52,7 @@ How each number is computed:
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import pathlib
 import shutil
@@ -67,22 +70,12 @@ from support.nn import relaxed as R                   # noqa: E402
 
 DATA = ROOT / "data" / "nn" / "numerics"
 OUT = ROOT / "out" / "nn_numerics"
-METHODS, ARCHS = P.METHODS, P.ARCHS
+METHODS, ARCHS, NAME = P.METHODS, P.ARCHS, P.NAME
 REPORT_SEEDS = R.BANDS["report"]
 GAP_SEEDS = REPORT_SEEDS[:5]
-NAME = {"gd": "Gradient descent", "momentum": "Momentum", "rmsprop": "RMSProp", "adam": "Adam"}
 
 
 # ------------------------------------------------------------------------- records
-
-def load(dirpath, name):
-    """Records of `name` in `dirpath` (gzipped or plain), keyed by "key"."""
-    d = pathlib.Path(dirpath)
-    for p in (d / f"{name}.jsonl.gz", d / f"{name}.jsonl"):
-        if p.exists():
-            return H.load(p)
-    return {}
-
 
 def load_picks(dirpath, arm):
     p = pathlib.Path(dirpath) / f"picks_{arm}.json"
@@ -121,9 +114,8 @@ def bias_numbers(ref, var):
     for arch in ARCHS:
         a = [_ref(ref, arch, "adam", s) for s in REPORT_SEEDS]
         b = [var.get(R.variant_key(("e1", arch, "adam_nobc", s))) for s in REPORT_SEEDS]
-        diffs, p, pos, neg = _pair(a, b)
-        out[arch] = {"uncorrected_better": neg, "n": pos + neg, "p": p,
-                     "median_diff": H.median(diffs)}
+        _, p, pos, neg = _pair(a, b)
+        out[arch] = {"uncorrected_better": neg, "n": pos + neg, "p": p}
     return out
 
 
@@ -133,7 +125,7 @@ def update_numbers(ref, var):
         for m in METHODS:
             a = [_ref(ref, arch, m, s) for s in REPORT_SEEDS]
             b = [var.get(R.variant_key(("e2", arch, m, s))) for s in REPORT_SEEDS]
-            diffs, p, pos, neg = _pair(a, b)
+            _, p, pos, neg = _pair(a, b)
             out[f"{arch}|{m}"] = {"sequential_better": pos, "n": pos + neg, "p": p,
                                   "unusable": sum(not _usable(r) for r in b),
                                   "resolved": p < 0.05 and pos > neg}
@@ -164,12 +156,13 @@ def gap_numbers(gap, lag1):
 
 
 def _growth(rec, metric, field="norms"):
-    return _norm(rec, metric, R.STEPS, field) - _norm(rec, metric, R.NORM_WINDOW_START, field)
+    ka, kb = R.CAPTURE
+    return _norm(rec, metric, kb, field) - _norm(rec, metric, ka, field)
 
 
 def _cos_parts(maps_, X):
     """Cosine between dW2 at the k = 10000 features and the feature change times W2(20000),
-    on the training inputs, and the RMS of each part and of their sum's net effect."""
+    on the training inputs; the RMS of the first part and of their net effect."""
     m = {k: {n: np.asarray(v, dtype=np.float64) for n, v in maps_[str(k)].items()}
          for k in R.CAPTURE}
     ka, kb = R.CAPTURE
@@ -179,7 +172,7 @@ def _cos_parts(maps_, X):
     fx, ft = act(ka) @ dW, (act(kb) - act(ka)) @ m[kb]["W2"]
     rms = lambda v: float(np.sqrt(np.mean(v ** 2)))                       # noqa: E731
     return {"cos": float(fx @ ft / np.linalg.norm(fx) / np.linalg.norm(ft)),
-            "fixed_rms": rms(fx), "feature_rms": rms(ft), "net_rms": rms(pred(kb) - pred(ka))}
+            "fixed_rms": rms(fx), "net_rms": rms(pred(kb) - pred(ka))}
 
 
 def _unit_shares(rec, state):
@@ -202,10 +195,10 @@ def relaxed1_numbers(ref, rel, lag1, picks):
         mult = picks[m]["mult"]
         rr = [rel.get(R.relaxed1_key((m, mult, s))) for s in REPORT_SEEDS]
         ll = [_ref(ref, "1H", m, s) for s in REPORT_SEEDS]
-        diffs, p, pos, neg = _pair(ll, rr)
+        _, p, pos, neg = _pair(ll, rr)
         inc = [_growth(r, "W2_sq") for r in rr]
         lag_inc = [_growth(lag1[R.lagnorms_key((m, s))], "W2_sq") for s in REPORT_SEEDS]
-        cell = {"mult": mult, "map_lr": mult * R.shipped_lr("1H", m),
+        cell = {"mult": mult, "map_lr": mult * R.rates("1H", m)[1],
                 "test_lagged": H.median([r["score"] for r in ll]),
                 "test_relaxed": H.median([r["score"] for r in rr]),
                 "relaxed_better": neg, "lagged_better": pos, "p": p,
@@ -231,8 +224,8 @@ def relaxed2_numbers(ref, rel, nrm2, picks):
         mult = picks[m]["mult"]
         rr = [rel.get(R.relaxed2_key((m, mult, s))) for s in REPORT_SEEDS]
         ll = [_ref(ref, "2H", m, s) for s in REPORT_SEEDS]
-        diffs, p, pos, neg = _pair(ll, rr)
-        cell = {"mult": mult, "map_lr": mult * R.shipped_lr("2H", m),
+        _, p, pos, neg = _pair(ll, rr)
+        cell = {"mult": mult, "map_lr": mult * R.rates("2H", m)[1],
                 "test_lagged": H.median([r["score"] for r in ll]),
                 "test_relaxed": H.median([r["score"] for r in rr]),
                 "relaxed_better": neg, "lagged_better": pos, "p": p,
@@ -252,9 +245,10 @@ def relaxed2_numbers(ref, rel, nrm2, picks):
     return out
 
 
-def replay_picks(dirpath, arm):
-    """Rerun the rate selection of a relaxed arm on its stored records; (picks, stored)."""
-    have = load(dirpath, arm)
+def replays(dirpath, arm):
+    """Does the rate selection of a relaxed arm, re-run on its records in `dirpath`, give
+    the recorded picks?"""
+    have = H.records(dirpath, arm)
     key = R.relaxed1_key if arm == "relaxed1h" else R.relaxed2_key
 
     def lookup(jobs, label):
@@ -263,31 +257,28 @@ def replay_picks(dirpath, arm):
             raise KeyError(f"{arm} replay ({label}): {len(missing)} runs not in the records, "
                            f"e.g. {key(missing[0])}")
         return have
-    return R.tune(lookup, key), load_picks(dirpath, arm)
+    return json.loads(json.dumps(R.tune(lookup, key))) == load_picks(dirpath, arm)
 
 
 def numbers(dirpath=DATA):
     """Every D.2 number from the records in `dirpath`."""
     d = pathlib.Path(dirpath)
-    ref = load(d, "reference") or load(DATA, "reference")
-    var = load(d, "variants")
+    ref = H.records(d, "reference") or H.records(DATA, "reference")
+    var = H.records(d, "variants")
     out = {}
     if var:
         out["bias"] = bias_numbers(ref, var)
         out["update"] = update_numbers(ref, var)
-    gap, lag1 = load(d, "gap"), load(d, "lagnorms1h")
+    gap, lag1 = H.records(d, "gap"), H.records(d, "lagnorms1h")
     if gap:
         out["gap"] = gap_numbers(gap, lag1)
     for arm, fn, extra in (("relaxed1h", relaxed1_numbers, lambda: lag1),
-                           ("relaxed2h", relaxed2_numbers, lambda: load(d, "norms2h"))):
+                           ("relaxed2h", relaxed2_numbers, lambda: H.records(d, "norms2h"))):
         picks = load_picks(d, arm)
-        rel = load(d, arm)
+        rel = H.records(d, arm)
         if picks and rel and extra():
             out[arm] = fn(ref, rel, extra(), picks)
-            got, stored = replay_picks(d, arm)
-            out[arm + "_replay"] = all(
-                got[m]["mult"] == stored[m]["mult"] and got[m]["grid"] == stored[m]["grid"]
-                and got[m]["edge"] == stored[m]["edge"] for m in METHODS)
+            out[arm + "_replay"] = replays(d, arm)
     return out
 
 
@@ -298,13 +289,14 @@ def _pct(v):
     return f"{v:.0f}%" if v >= 1 else f"{v:.1g}%"
 
 
-def report(dirpath):
+def report(args):
+    dirpath = args.records
     n = numbers(dirpath)
     L = ["# Appendix D.2 -- numerical aspects", "", f"Records: `{dirpath}`.", ""]
     if "bias" in n:
         b = n["bias"]
         L += ["## Bias correction (E1)", "",
-              "Adam on the maps without bias correction against the shipped (corrected) runs, "
+              "Adam on the maps without bias correction against the recorded (corrected) runs, "
               "final test MSE, seeds 200-229: uncorrected better on "
               + " and ".join(f"{b[a]['uncorrected_better']}/{b[a]['n']} ({a}, p = {b[a]['p']:.2g})"
                              for a in ARCHS) + ".", ""]
@@ -329,7 +321,7 @@ def report(dirpath):
                      f"({100 * c['gap_fraction']:.3g}%) | {c['etaA_lam_at_end_max']:.3f} | "
                      f"[{c['etaA_lam_late_range'][0]:.3f}, {c['etaA_lam_late_range'][1]:.3f}] | "
                      f"{c['etaA_lam_at_end_median']:.3f} |")
-        L += ["", "1H: ||W2||^2 of the shipped runs at k = 20000, median over seeds 200-229, "
+        L += ["", "1H: ||W2||^2 of the recorded runs at k = 20000, median over seeds 200-229, "
               "against 2 / eta_A - 1:", ""]
         for m in METHODS:
             c = g[f"1H|{m}"]
@@ -341,14 +333,16 @@ def report(dirpath):
     if "relaxed1h" in n:
         L += ["## Relaxed activations, one hidden layer (seeds 200-229)", "",
               f"Rate selection replayed from the records: "
-              f"{'matches the recorded picks' if n['relaxed1h_replay'] else 'DIFFERS'}.", "",
+              f"{'matches the recorded picks' if n['relaxed1h_replay'] else 'differs'}.", "",
               "| optimizer | map step | test MSE lagged / relaxed | relaxed better | p | ||W2||^2 at 20000 | increased (10k -> 20k) | lagged increased |",
               "|---|---|---|---|---|---|---|---|"]
         for m, c in n["relaxed1h"].items():
             L.append(f"| {NAME[m]} | x{c['mult']:.4g} = {c['map_lr']:.3g} | "
-                     f"{c['test_lagged']:.4g} / {c['test_relaxed']:.4g} | {c['relaxed_better']}/30 | "
+                     f"{c['test_lagged']:.4g} / {c['test_relaxed']:.4g} | "
+                     f"{c['relaxed_better']}/{c['relaxed_better'] + c['lagged_better']} | "
                      f"{c['p']:.2g} | {c['W2_sq_end']:.4g} | {c['W2_increased']}/{c['n']} | "
-                     f"{c['lagged_W2_increased']}/30 (median {c['lagged_W2_median_increase']:+.2g}) |")
+                     f"{c['lagged_W2_increased']}/{c['n']} "
+                     f"(median {c['lagged_W2_median_increase']:+.2g}) |")
         L.append("")
         for m in ("gd", "momentum"):
             c = n["relaxed1h"][m]
@@ -360,18 +354,19 @@ def report(dirpath):
             c = n["relaxed1h"][m]
             L.append(f"- {NAME[m]}: {_pct(c['dead_share'])} of the growth of sum_i v_i^2 is on "
                      f"units dead on every training input at both ends (median over seeds; "
-                     f"{c['dead_units']} dead units at k = 20000 over the 30 seeds).")
+                     f"{c['dead_units']} dead units at k = 20000 over the {c['n']} seeds).")
         L.append("")
     if "relaxed2h" in n:
         L += ["## Relaxed activations, two hidden layers (seeds 200-229)", "",
               f"Rate selection replayed from the records: "
-              f"{'matches the recorded picks' if n['relaxed2h_replay'] else 'DIFFERS'}.", "",
+              f"{'matches the recorded picks' if n['relaxed2h_replay'] else 'differs'}.", "",
               "| optimizer | map step | test MSE lagged / relaxed | relaxed better | p | ||W2||^2 increased, end | ||W3||^2 increased, end | lagged ||W2||^2, ||W3||^2 increase (5 seeds) | ||W3||^2 growth on live units |",
               "|---|---|---|---|---|---|---|---|---|"]
         for m, c in n["relaxed2h"].items():
             w2, w3 = c["W2_sq"], c["W3_sq"]
             L.append(f"| {NAME[m]} | x{c['mult']:.4g} = {c['map_lr']:.3g} | "
-                     f"{c['test_lagged']:.4g} / {c['test_relaxed']:.4g} | {c['relaxed_better']}/30 | "
+                     f"{c['test_lagged']:.4g} / {c['test_relaxed']:.4g} | "
+                     f"{c['relaxed_better']}/{c['relaxed_better'] + c['lagged_better']} | "
                      f"{c['p']:.2g} | {w2['relaxed_increased']}/{w2['n']}, {w2['relaxed_end']:.4g} | "
                      f"{w3['relaxed_increased']}/{w3['n']}, {w3['relaxed_end']:.4g} | "
                      f"{w2['lagged_median_increase']:+.3g} (of {w2['lagged_end']:.3g}), "
@@ -397,8 +392,9 @@ def _band(seeds, limit):
     return list(seeds)[:limit] if limit else list(seeds)
 
 
-def stage(name, workers, limit):
-    rep, gs = _band(REPORT_SEEDS, limit), _band(GAP_SEEDS, limit)
+def stage(name, args):
+    workers = args.workers
+    rep, gs = _band(REPORT_SEEDS, args.seeds), _band(GAP_SEEDS, args.seeds)
     if name == "bias":
         _run([("e1", a, "adam_nobc", s) for a in ARCHS for s in rep], "E1", workers,
              "variants", R.variant_job, R.variant_key)
@@ -417,7 +413,8 @@ def stage(name, workers, limit):
                    else (R.relaxed2_job, R.relaxed2_key))
         picks = R.tune(lambda jobs, label: _run(jobs, f"{arm} {label}", workers, arm, fn, key),
                        key)
-        (OUT / f"picks_{arm}.json").write_text(json.dumps(picks, indent=1) + "\n")
+        (OUT / f"picks_{arm}.json").write_text(json.dumps(picks, indent=1, sort_keys=True)
+                                              + "\n")
         print(json.dumps(picks, indent=1))
     elif name == "relaxed1h":
         picks = load_picks(OUT, "relaxed1h") or load_picks(DATA, "relaxed1h")
@@ -429,152 +426,94 @@ def stage(name, workers, limit):
         picks = load_picks(OUT, "relaxed2h") or load_picks(DATA, "relaxed2h")
         _run([(m, picks[m]["mult"], s) for m in METHODS for s in rep], "relaxed 2H report",
              workers, "relaxed2h", R.relaxed2_job, R.relaxed2_key)
-    else:
-        raise ValueError(name)
 
 
 # ------------------------------------------------------------------------ check
 
-def _check_gap_2h(j):
-    """The 2H probe at k = 20000 only: its rows there do not depend on the other
-    checkpoints, so this is the stored run's k = 20000 rows at a fraction of the cost."""
-    return R.probe_job(j, steps={R.STEPS})
+def _gap_2h_at_end(j):
+    """The 2H probe at k = 20000 only (its rows there do not depend on the other steps)."""
+    return R.probe_job(j, steps=[R.STEPS])
 
 
-def _check_norms_2h(j):
-    return R.probe_job(j, R.NormProbe, steps=set(R.CAPTURE), key=R.norms_key)
-
-
-def _check_lagnorms(j):
-    method, seed = j
-    rec = R.probe_job(("1H", method, seed), R.NormProbe, steps=set(R.CAPTURE),
-                      key=lambda _: R.lagnorms_key(j))
-    return {**rec, "norms": rec.pop("rows")}
-
-
-def _check_relaxed2(j):
-    """The relaxed 2H run cut at 2000 steps: its test curve up to there is the stored one's."""
+def _relaxed2_cut(j):
+    """The relaxed 2H run cut at 2000 steps."""
     return R.relaxed2_job(j, steps=2000)
 
 
-def _cmp(label, new, old, fields, fails):
-    bad = [f for f in fields if new.get(f) != old.get(f)]
-    print(f"  {label:58s} {'identical' if not bad else 'DIFFERS in ' + ', '.join(bad)}")
-    if bad:
-        fails.append(label)
-
-
-def _cmp_rows(label, new_rows, old_rows, fails):
-    """Every stored row must be reproduced exactly by the re-run."""
-    new = {(r[0], r[1]): r[2:] for r in new_rows}
-    missing = [(r[0], r[1]) for r in old_rows if (r[0], r[1]) not in new]
-    bad = [(r[0], r[1]) for r in old_rows if (r[0], r[1]) in new and new[(r[0], r[1])] != r[2:]]
-    print(f"  {label:58s} {len(old_rows) - len(bad) - len(missing)}/{len(old_rows)} rows identical"
-          + (f"; differ at {bad[:3]}" if bad else "") + (f"; missing {missing[:3]}" if missing else ""))
-    if bad or missing:
-        fails.append(label)
-
-
-def check(workers):
+def check(args):
+    """Re-run one or two runs per stage and compare every recorded field but "seconds"."""
     cdir = OUT / "check"
     if cdir.exists():
         shutil.rmtree(cdir)
     s0 = REPORT_SEEDS[0]
     fails = []
-    BASE = ("status", "score", "train", "test")
 
-    var = load(DATA, "variants")
-    jobs = [("e1", "1H", "adam_nobc", s0), ("e1", "2H", "adam_nobc", s0),
-            ("e2", "1H", "gd", s0), ("e2", "2H", "adam", s0)]
-    got = _run(jobs, "check: E1 / E2", workers, "variants", R.variant_job, R.variant_key, cdir)
-    for j in jobs:
-        _cmp(R.variant_key(j), got[R.variant_key(j)], var[R.variant_key(j)],
-             BASE + ("test_curve",), fails)
+    def rerun(name, jobs, label, fn, key, cut=None):
+        """Run `jobs` into check/<name>.jsonl and compare with data/nn/numerics/<name>;
+        cut(old, new) narrows a record to what a shortened run repeats."""
+        got = _run(jobs, f"check: {label}", args.workers, name, fn, key, cdir)
+        stored = H.records(DATA, name.removesuffix("_cut"))
+        for j in jobs:
+            new, old = got[key(j)], stored[key(j)]
+            if not H.same(key(j), new, cut(old, new) if cut else old):
+                fails.append(key(j))
 
-    gap = load(DATA, "gap")
-    got = _run([("1H", "adam", s0)], "check: 1H gap probe", workers, "gap", R.probe_job,
-               R.gap_key, cdir)
-    k = R.gap_key(("1H", "adam", s0))
-    _cmp_rows(k, got[k]["rows"], gap[k]["rows"], fails)
-    got = _run([("2H", "gd", s0)], "check: 2H gap probe at k = 20000", workers, "gap2",
-               _check_gap_2h, R.gap_key, cdir)
-    k = R.gap_key(("2H", "gd", s0))
-    _cmp_rows(k + " (k = 20000)", got[k]["rows"],
-              [r for r in gap[k]["rows"] if r[0] == R.STEPS], fails)
-
-    nrm = load(DATA, "norms2h")
-    got = _run([("2H", "rmsprop", s0)], "check: 2H norms", workers, "norms2h",
-               _check_norms_2h, R.norms_key, cdir)
-    k = R.norms_key(("2H", "rmsprop", s0))
-    _cmp_rows(k, got[k]["rows"], nrm[k]["rows"], fails)
-
-    lag = load(DATA, "lagnorms1h")
-    got = _run([("adam", s0)], "check: 1H lagged norms", workers, "lagnorms1h",
-               _check_lagnorms, R.lagnorms_key, cdir)
-    k = R.lagnorms_key(("adam", s0))
-    _cmp_rows(k, got[k]["norms"], lag[k]["norms"], fails)
-
-    rel1, picks1 = load(DATA, "relaxed1h"), load_picks(DATA, "relaxed1h")
-    jobs = [(m, picks1[m]["mult"], s0) for m in ("gd", "rmsprop")]
-    got = _run(jobs, "check: relaxed 1H report runs", workers, "relaxed1h",
-               R.relaxed1_report_job, R.relaxed1_key, cdir)
-    for j in jobs:
-        k = R.relaxed1_key(j)
-        _cmp(k, got[k], rel1[k], BASE + ("test_curve", "units") + (("maps",) if "maps" in rel1[k] else ()),
-             fails)
-        _cmp_rows(k + " norms", [[r[0], r[1], r[2]] for r in got[k]["norms"]], rel1[k]["norms"], fails)
-
-    rel2, picks2 = load(DATA, "relaxed2h"), load_picks(DATA, "relaxed2h")
-    j = ("rmsprop", picks2["rmsprop"]["mult"], s0)
-    got = _run([j], "check: relaxed 2H, first 2000 steps", workers, "relaxed2h",
-               _check_relaxed2, R.relaxed2_key, cdir)
-    k = R.relaxed2_key(j)
-    n = len(got[k]["test_curve"])
-    ok = got[k]["test_curve"] == rel2[k]["test_curve"][:n]
-    print(f"  {k + ' test curve to k = 2000':58s} {'identical' if ok else 'DIFFERS'} ({n} records)")
-    if not ok:
-        fails.append(k)
+    rerun("variants", [("e1", "1H", "adam_nobc", s0), ("e1", "2H", "adam_nobc", s0),
+                       ("e2", "1H", "gd", s0), ("e2", "2H", "adam", s0)],
+          "E1 / E2", R.variant_job, R.variant_key)
+    rerun("gap", [("1H", "adam", s0)], "1H gap probe", R.probe_job, R.gap_key)
+    # the 2H probe solves the stalks at every checkpoint: compare its k = 20000 rows only
+    rerun("gap_cut", [("2H", "gd", s0)], "2H gap probe at k = 20000", _gap_2h_at_end,
+          R.gap_key, cut=lambda old, new: old | {
+              "rows": [r for r in old["rows"] if r[0] == R.STEPS]})
+    rerun("norms2h", [("2H", "rmsprop", s0)], "2H norms", R.norms_job, R.norms_key)
+    rerun("lagnorms1h", [("adam", s0)], "1H lagged norms", R.lagnorms_job, R.lagnorms_key)
+    picks1 = load_picks(DATA, "relaxed1h")
+    rerun("relaxed1h", [(m, picks1[m]["mult"], s0) for m in ("gd", "rmsprop")],
+          "relaxed 1H report runs", R.relaxed1_report_job, R.relaxed1_key)
+    # a run cut at 2000 steps repeats the run's identity and its test curve up to there
+    picks2 = load_picks(DATA, "relaxed2h")
+    rerun("relaxed2h_cut", [("rmsprop", picks2["rmsprop"]["mult"], s0)],
+          "relaxed 2H, first 2000 steps", _relaxed2_cut, R.relaxed2_key,
+          cut=lambda old, new: {f: old[f] for f in ("key", "arch", "optimizer", "mult",
+                                                    "seed", "baseline", "status")}
+          | {"test_curve": old["test_curve"][:len(new["test_curve"])]})
 
     for arm in ("relaxed1h", "relaxed2h"):
-        got, stored = replay_picks(DATA, arm)
-        ok = all(got[m]["mult"] == stored[m]["mult"] and got[m]["grid"] == stored[m]["grid"]
-                 for m in METHODS)
-        print(f"  {arm + ' rate selection replayed from the records':58s} "
-              f"{'= the recorded picks' if ok else 'DIFFERS'}")
+        ok = replays(DATA, arm)
+        print(f"  {arm + ' rate selection replayed from the records':55s} "
+              f"{'= the recorded picks' if ok else 'differs'}")
         if not ok:
             fails.append(arm + " picks")
 
-    print("\nCHECK " + ("PASSED" if not fails else f"FAILED: {fails}"))
+    print("\ncheck " + ("PASSED" if not fails else f"FAILED: {fails}"))
     return not fails
 
 
 # ------------------------------------------------------------------------ main
 
-STAGES = ("bias", "update", "gap", "norms2h", "relaxed1h-tune", "relaxed1h",
-          "relaxed2h-tune", "relaxed2h", "report", "check")
+RUNS = ("bias", "update", "gap", "norms2h", "relaxed1h-tune", "relaxed1h", "relaxed2h-tune",
+        "relaxed2h")
+STAGES = {**{s: functools.partial(stage, s) for s in RUNS}, "report": report, "check": check}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__)
-    ap.add_argument("stages", nargs="+", choices=STAGES)
+    ap.add_argument("stages", nargs="+", choices=STAGES, metavar="stage")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--records", type=pathlib.Path, default=DATA,
-                    help="where `report` reads the records (default: the shipped ones)")
+                    help="where `report` reads the records (default: data/nn/numerics)")
     ap.add_argument("--seeds", type=int, default=None, metavar="N",
-                    help="only the first N seeds of each band -- a smoke test")
+                    help="only the first N seeds of each band, in the run stages but the "
+                         "-tune ones -- a smoke test")
     args = ap.parse_args(argv)
     H.single_thread()
-    for st in args.stages:
-        if st == "report":
-            report(args.records)
-        elif st == "check":
-            if not check(args.workers):
-                return 1
-        else:
-            stage(st, args.workers, args.seeds)
-    return 0
+    ok = True
+    for stage_ in args.stages:
+        ok &= STAGES[stage_](args) is not False
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

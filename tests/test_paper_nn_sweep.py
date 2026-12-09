@@ -1,10 +1,12 @@
-"""Appendix D.1-D.3 as printed in the paper, rebuilt from the shipped records."""
+"""Appendix D.1-D.3 as printed in the paper, rebuilt from the recorded runs."""
 
+import argparse
 import math
 import pathlib
 
 import pytest
 
+import nn_sweep
 from support import harness as H
 from support.nn import tables as T
 
@@ -85,7 +87,8 @@ def test_regression_counts(res):
     assert wins(res, REG2, "adam", "gd")[0] == 28 and wins(res, REG2, "rmsprop", "gd")[0] == 28
     assert wins(res, REG2, "adam", "rmsprop")[1] >= 0.05
     for arm in ("gd", "momentum", "rmsprop", "adam"):
-        assert wins(res, REG2, "backprop", arm)[1] < 0.05
+        w, p = wins(res, REG2, "backprop", arm)
+        assert w >= 21 and p < 0.05
     # Momentum worse than gradient descent
     assert wins(res, REG1, "gd", "momentum")[0] == 28
     assert wins(res, REG2, "gd", "momentum")[0] == 26
@@ -102,3 +105,9 @@ def test_classification_counts(res):
                    for a in rows)
         meds = [r["median"] for r in rows.values()]
         assert max(meds) - min(meds) <= 0.004
+
+
+def test_selection_replays_from_the_records(tmp_path):
+    """rank, screen and report over a copy of the records train nothing and give the
+    recorded picks."""
+    assert nn_sweep.replay(argparse.Namespace(out=tmp_path, records=DATA, arc="both"))

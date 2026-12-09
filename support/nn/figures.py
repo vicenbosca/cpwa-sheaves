@@ -10,12 +10,10 @@ from matplotlib import patheffects
 from matplotlib.lines import Line2D
 
 from .. import style
+from .protocol import ARMS, NAME
 
-ARM = {"gd": "#57606a", "momentum": "#0b8a3d", "rmsprop": "#b63679", "adam": "#1f6feb",
-       "backprop": "#24292f"}
-LABEL = {"gd": "Gradient descent", "momentum": "Momentum", "rmsprop": "RMSProp",
-         "adam": "Adam", "backprop": "Backpropagation"}
-ARMS = ("gd", "momentum", "rmsprop", "adam", "backprop")
+ARM = {"gd": style.GREY, "momentum": style.GREEN, "rmsprop": style.MAGENTA, "adam": style.BLUE,
+       "backprop": style.DARK}
 MAGMA = mpl.colormaps["magma_r"]
 HALO = [patheffects.withStroke(linewidth=2.0, foreground="white")]
 
@@ -24,15 +22,19 @@ def _arm_line(arm):
     return dict(color=ARM[arm], lw=1.4, ls="--" if arm == "backprop" else "-")
 
 
-def _legend_below(fig, arms=ARMS, ncol=5, y=-0.01):
-    handles = [Line2D([], [], **_arm_line(a)) for a in arms]
-    fig.legend(handles, [LABEL[a] for a in arms], loc="upper center", ncol=ncol,
+def _legend_below(fig, y):
+    handles = [Line2D([], [], **_arm_line(a)) for a in ARMS]
+    fig.legend(handles, [NAME[a] for a in ARMS], loc="upper center", ncol=5,
                bbox_to_anchor=(0.5, y), handlelength=2.4, columnspacing=1.6)
 
 
-def regression(step, curves, name="fig_nn_regression_1H", out=None):
+def regression(step, curves):
     """Training and test MSE against step, one line per arm. `curves[arm]` is a dict
-    with "train" and "test" arrays aligned with `step`."""
+    with "train" and "test" arrays aligned with `step`. The values are drawn to six
+    significant digits, as the records keep them, so a live run and its record draw the
+    same figure."""
+    curves = {a: {s: [float(f"{v:.6g}") for v in curves[a][s]] for s in ("train", "test")}
+              for a in ARMS}
     with style.nn():
         fig, axes = plt.subplots(1, 2, figsize=(6.5, 2.6), sharey=True)
         for ax, split in zip(axes, ("train", "test")):
@@ -48,10 +50,10 @@ def regression(step, curves, name="fig_nn_regression_1H", out=None):
         axes[0].set_ylim(lo / 1.3, hi * 1.3)
         fig.tight_layout(rect=(0, 0.07, 1, 1))
         _legend_below(fig, y=0.065)
-        style.save_nn(fig, name, out)
+        style.save_nn(fig, "fig_nn_regression_1H")
 
 
-def bands(d, name="fig_nn_bands_regression", out=None):
+def bands(d):
     """Median, interquartile band and 10-90% band over seeds, train and test, both depths.
     `d` maps "<depth>_step" to the recorded steps and "<depth>_<arm>_<split>" to a
     (seeds, records) array."""
@@ -83,7 +85,7 @@ def bands(d, name="fig_nn_bands_regression", out=None):
             axes[r, 1].set_ylabel("test MSE")
         fig.tight_layout(rect=(0, 0.04, 1, 1))
         _legend_below(fig, y=0.035)
-        style.save_nn(fig, name, out)
+        style.save_nn(fig, "fig_nn_bands_regression")
 
 
 def _square(ax, lim=3.2):
@@ -95,7 +97,7 @@ def _square(ax, lim=3.2):
     ax.spines[["top", "right"]].set_visible(True)
 
 
-def boundaries(b, m, name="fig_nn_boundaries", out=None):
+def boundaries(b, m):
     """Decision boundaries of joint diffusion (Adam on the maps) and backpropagation.
     Top row, the binary task `b`: P(class 1) on a grid. Bottom row, the multiclass task
     `m`: the predicted class, its confidence as opacity. Test points by true class, errors
@@ -158,4 +160,4 @@ def boundaries(b, m, name="fig_nn_boundaries", out=None):
         cax = fig.add_axes([0.89, pos.y0, 0.018, pos.height])
         fig.colorbar(mpl.cm.ScalarMappable(norm, prob_cmap), cax=cax,
                      label="$P(\\mathrm{class}\\ 1)$")
-        style.save_nn(fig, name, out)
+        style.save_nn(fig, "fig_nn_boundaries")

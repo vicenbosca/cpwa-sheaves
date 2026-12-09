@@ -25,9 +25,10 @@ from __future__ import annotations
 
 import torch
 
-from sheaf import hopfield as H
+from sheaf import hopfield as SH
+from sheaf import infer
 
-from . import engine
+from . import engine, patterns, protocol
 
 DT = torch.float64
 OPTS = ("gd", "momentum", "rmsprop", "adam")
@@ -38,7 +39,7 @@ SHAPE = dict(momentum=dict(mu=0.9), rmsprop=dict(alpha=0.99, eps=1e-8),
 LIBOPT = dict(gd=("gd", {}), momentum=("momentum", dict(momentum=0.9)),
               rmsprop=("rmsprop", dict(alpha=0.99, eps=1e-8)),
               adam=("adam_nobc", dict(betas=(0.9, 0.999), eps=1e-8)))
-STEPS = 2000
+STEPS = engine.STEPS
 
 
 class Opt:
@@ -83,15 +84,14 @@ def phase(mem, x, h, *, free_x, name, lr, steps=STEPS):
 
 def run(mem, cues, a, lra, bs, steps1=STEPS, steps2=STEPS):
     """Phase 1 once with optimizer a at lra, then phase 2 from its end once per (b, lrb) in
-    bs, on the batched engine. Returns [(bits, z, finite)] per (b, lrb), z = h / s."""
+    bs, on the batched engine. Returns [(bits, finite)] per (b, lrb)."""
     x0 = cues.to(DT).clone()
     _, h1 = phase(mem, x0, torch.zeros(len(x0), mem.P, dtype=DT), free_x=False,
                   name=a, lr=lra, steps=steps1)
     out = []
     for b, lrb in bs:
         xe, he = phase(mem, x0, h1, free_x=True, name=b, lr=lrb, steps=steps2)
-        out.append((engine.read(xe), he / mem.s,
-                    bool(torch.isfinite(xe).all() and torch.isfinite(he).all())))
+        out.append((engine.read(xe), bool(torch.isfinite(xe).all() and torch.isfinite(he).all())))
     return out
 
 
@@ -103,21 +103,19 @@ def library_flow(name, lr, steps=STEPS):
 
 def library_run(lib, cues, a, lra, bs, steps1=STEPS, steps2=STEPS):
     """As `run`, through the library (sheaf.infer): phase 1 once, phase 2 once per (b, lrb)."""
-    from sheaf import infer
     n = lib.n_pixels
-    x1 = infer(lib.sheaf, H.state(lib, cues), free=[lib.hub], cost=lib.cost,
+    x1 = infer(lib.sheaf, SH.state(lib, cues), free=[lib.hub], cost=lib.cost,
                **library_flow(a, lra, steps1)).x
     out = []
     for b, lrb in bs:
         xs = infer(lib.sheaf, x1, free=list(range(n + 1)), cost=lib.cost,
                    **library_flow(b, lrb, steps2)).x
-        x = torch.cat(list(xs[:n]), dim=-1)
-        z = xs[lib.hub] / lib.s
-        out.append((H.read(x), z, bool(torch.isfinite(x).all() and torch.isfinite(z).all())))
+        x, h = torch.cat(list(xs[:n]), dim=-1), xs[lib.hub]
+        out.append((SH.read(x), bool(torch.isfinite(x).all() and torch.isfinite(h).all())))
     return out
 
 
-def paper_form(name, lr, s=6.0):
+def paper_form(name, lr, s=SH.S):
     """One dynamics' constants in the paper's form (tab:hopfield-steps): eta_x on the pixels
     and eta_z on the code, beta / beta2, eps on the pixels and on the code.
 
@@ -147,8 +145,7 @@ SELECT_LEVELS = (4, 7, 10)
 
 def select_cues(X):
     """The step-selection cues: `corrupt(X, m, trials=10, seed=1)` at m = 4, 7, 10, i.e.
-    100 cues per level (10 per digit), disjoint from the held-out set."""
-    from . import patterns
+    100 cues per level (10 per digit), drawn independently of the held-out set."""
     parts = [patterns.corrupt(X, m, trials=10, seed=1) for m in SELECT_LEVELS]
     return torch.cat([c for c, _ in parts]), torch.cat([s for _, s in parts])
 
@@ -165,15 +162,11 @@ def run_select(job):
     """One rung of the step selection: dynamics `scheme` in both phases at step lr, through
     the library, on the selection cues. Score = the fraction recalled (None if any state
     is not finite)."""
-    import numpy as np
-    from . import patterns
     scheme, lr, steps = job
     X = patterns.digits()
     cues, src = select_cues(X)
-    lib = H.central_unit(X)
-    with np.errstate(all="ignore"):
-        r = H.retrieve(lib, cues, phase1=library_flow(scheme, lr, steps),
-                       phase2=library_flow(scheme, lr, steps))
+    r = SH.retrieve(SH.central_unit(X), cues, phase1=library_flow(scheme, lr, steps),
+                    phase2=library_flow(scheme, lr, steps))
     finite = bool(torch.isfinite(r.z).all() and torch.isfinite(r.x).all())
     hit = (r.bits == X[src]).all(1).numpy()
     return dict(key=steps_key(scheme, lr, steps), scheme=scheme, lr=lr, steps=steps,
@@ -188,19 +181,16 @@ def engine_of(a, bs):
 def run_cell(job):
     """Phase 1 with dynamics a, then phase 2 with each (b, lrb), on one held-out draw.
     Returns one record per cell: recall per flip level."""
-    import numpy as np
-    from . import patterns, protocol
     a, lra, bs, draw, steps1, steps2 = job
     X = patterns.digits()
     cues, src, lev = protocol.heldout_draw(X, draw)
     eng = engine_of(a, bs)
-    with np.errstate(all="ignore"):
-        if eng == "library":
-            out = library_run(H.central_unit(X), cues, a, lra, bs, steps1, steps2)
-        else:
-            out = run(engine.central(X), cues, a, lra, bs, steps1, steps2)
+    if eng == "library":
+        out = library_run(SH.central_unit(X), cues, a, lra, bs, steps1, steps2)
+    else:
+        out = run(engine.central(X), cues, a, lra, bs, steps1, steps2)
     recs = []
-    for (b, lrb), (bits, z, finite) in zip(bs, out):
+    for (b, lrb), (bits, finite) in zip(bs, out):
         hit = protocol.hits(X, bits, src)
         recs.append(dict(key=grid_key(a, lra, b, lrb, draw, steps1, steps2), a=a, lra=lra,
                          b=b, lrb=lrb, draw=draw, steps1=steps1, steps2=steps2, engine=eng,

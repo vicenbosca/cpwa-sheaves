@@ -11,9 +11,9 @@ records, per level:
                 miss, and the MAP decoder (patterns.references)
     projection, hebbian  one asynchronous descent of the classical network per cue, unit
                 order seeded 300000 + draw (a fresh generator per rule and level)
-    committed   exactly one |z_k| > c and the read-out is the source (protocol.committed);
-                committed_other counts committed cues whose coordinate past the cap is not
-                the source's (expected none)
+    committed   exactly one |z_k| exceeds c and k is the source (protocol.committed);
+                committed_other counts the counted cues whose coordinate past the cap is not
+                the source's (none in the records)
     changed10, recall10   read-outs changed, and recall, after phase 2 is continued to ten
                 times its length (18000 more gd steps)
     last        the last phase-2 step at which any cue's read-out changed (0 if never)
@@ -26,13 +26,13 @@ from __future__ import annotations
 import numpy as np
 import torch
 
+from sheaf import hopfield as SH
+
 from .. import harness as H
 from . import engine, patterns, protocol
 
 DT = torch.float64
-LR, STEPS = 0.02, 2000
 CONT = 10
-CAP = 0.35                      # c, in z units
 KEYS = ("heat", "nn", "nn_strict", "map", "projection", "hebbian", "committed", "absx",
         "changed10", "recall10")
 
@@ -45,20 +45,20 @@ def run_traced(mem, cues):
         x = cues.to(DT).clone()
         h = torch.zeros(len(x), mem.d, dtype=DT)
         zmin1 = torch.zeros(len(x), dtype=DT)
-        for _ in range(STEPS):
-            x, h = engine.phase(mem, x, h, free_x=False, optimizer="gd", lr=LR, steps=1)
+        for _ in range(engine.STEPS):
+            x, h = engine.phase(mem, x, h, free_x=False, lr=engine.LR, steps=1)
             zmin1 = torch.minimum(zmin1, h.min(1).values / mem.s)
         bits = engine.read(x)
         last = torch.zeros(len(x), dtype=torch.long)
-        for t in range(1, STEPS + 1):
-            x, h = engine.phase(mem, x, h, free_x=True, optimizer="gd", lr=LR, steps=1)
+        for t in range(1, engine.STEPS + 1):
+            x, h = engine.phase(mem, x, h, free_x=True, lr=engine.LR, steps=1)
             new = engine.read(x)
             last[(new != bits).any(1)] = t
             bits = new
     return x, h, dict(zmin1=zmin1, last=last)
 
 
-def per_draw(mem, draw, cap=CAP):
+def per_draw(mem, draw):
     """Every statistic of one held-out draw, per level (see the module docstring)."""
     X = mem.X
     cues, src, lev = protocol.heldout_draw(X, draw)
@@ -66,10 +66,9 @@ def per_draw(mem, draw, cap=CAP):
     bits = engine.read(x)
     z = h / mem.s
     hit = protocol.hits(X, bits, src)
-    one = (z.abs() > cap).sum(1) == 1
-    com = one & hit
+    com = protocol.committed(X, bits, z, src, SH.CAP)
     com_other = com & (z.abs().argmax(1) != src)
-    x10, _ = engine.continue_flow(mem, x.clone(), h.clone(), lr=LR, steps=(CONT - 1) * STEPS)
+    x10, _ = engine.continue_flow(mem, x.clone(), h.clone(), steps=(CONT - 1) * engine.STEPS)
     changed = (engine.read(x10) != bits).any(1)
     rec = dict(draw=draw, levels={})
     for m in protocol.LEVELS:

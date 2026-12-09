@@ -2,13 +2,8 @@
 0.009 of the nearest-pattern decoder at 4, 7 and 10 flipped pixels"."""
 
 import argparse
-import importlib.util
-import pathlib
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("hopfield_loop", ROOT / "scripts" / "hopfield_loop.py")
-S = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(S)
+import hopfield_loop as S
 
 
 def test_the_pick_replays_from_the_selection_records():

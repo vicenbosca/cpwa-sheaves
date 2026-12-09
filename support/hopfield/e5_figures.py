@@ -1,18 +1,20 @@
 """The recall plots of the Appendix E.5 variants: fig_hopfield_hub_recall,
-fig_hopfield_windows_recall and fig_hopfield_loop_recall.
+fig_hopfield_windows_recall, fig_hopfield_loop_recall and fig_hopfield_fixed_capacity.
 
 Each series is a mean over draws, with the 10-90% range across draws as a band where drawn.
-Inputs are per-draw values: {series: {level: [one value per draw, in draw order]}}.
+Inputs are per-draw values: {series: {level or P: [one value per draw, in draw order]}}.
 """
 
 from __future__ import annotations
 
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 
 from .. import style
+from ..style import BLUE, GREEN
+from .protocol import spread
 
-BLUE, GREEN, INK = "#1f6feb", "#0b8a3d", "#000000"
 PAPER_W = 6.5                    # the text width, inches
 H = 1.4
 BAND = 0.15
@@ -21,15 +23,9 @@ ZOOM = dict(ylim=(0.6, 1.005), yticks=(0.6, 0.7, 0.8, 0.9, 1.0))
 FLIPS = list(range(1, 11))
 
 
-def stat(v):
-    v = np.asarray(v, float)
-    return dict(mean=float(v.mean()), p10=float(np.percentile(v, 10)),
-                p90=float(np.percentile(v, 90)))
-
-
 def stats(per_level):
     """{level: per-draw values} -> {level: mean / p10 / p90}."""
-    return {m: stat(v) for m, v in per_level.items()}
+    return {m: spread(v) for m, v in per_level.items()}
 
 
 def _fig():
@@ -48,7 +44,7 @@ def _series(ax, x, st, color, marker, ls="-", label=None, band=True, mfc=None, z
 
 
 def _reference(ax, x, st, label):
-    ax.plot(x, [st[k]["mean"] for k in st], color=INK, ls=":", lw=0.9, label=label, zorder=2)
+    ax.plot(x, [st[k]["mean"] for k in st], color="black", ls=":", lw=0.9, label=label, zorder=2)
 
 
 def _finish(ax, order):
@@ -64,7 +60,7 @@ def _finish(ax, order):
               borderaxespad=0.2, labelspacing=0.25)
 
 
-def hub(d, name="fig_hopfield_hub_recall", out=None):
+def hub(d):
     """d: per-draw recall of "grid", "random", "central" and "nearest"."""
     with style.hopfield():
         fig, ax = _fig()
@@ -74,10 +70,10 @@ def hub(d, name="fig_hopfield_hub_recall", out=None):
         _series(ax, FLIPS, stats(d["central"]), BLUE, "o", label="central unit", z=5)
         _reference(ax, FLIPS, stats(d["nearest"]), "nearest pattern")
         _finish(ax, ["central unit", "grid springs", "random wiring", "nearest pattern"])
-        style.save_hopfield(fig, name, out)
+        style.save_hopfield(fig, "fig_hopfield_hub_recall")
 
 
-def loop(d, name="fig_hopfield_loop_recall", out=None):
+def loop(d):
     """d: per-draw recall of "loop", "central" and "nearest"."""
     with style.hopfield():
         fig, ax = _fig()
@@ -85,10 +81,10 @@ def loop(d, name="fig_hopfield_loop_recall", out=None):
         _series(ax, FLIPS, stats(d["central"]), BLUE, "o", label="central unit", z=5)
         _reference(ax, FLIPS, stats(d["nearest"]), "nearest pattern")
         _finish(ax, ["central unit", "winner's-lead loop", "nearest pattern"])
-        style.save_hopfield(fig, name, out)
+        style.save_hopfield(fig, "fig_hopfield_loop_recall")
 
 
-def windows(d, name="fig_hopfield_windows_recall", out=None):
+def windows(d):
     """d: per-library recall of "window|heldout" (never-stored tilings), "window|seen"
     (stored), "central|seen" and "decoder|heldout"."""
     with style.hopfield():
@@ -100,4 +96,43 @@ def windows(d, name="fig_hopfield_windows_recall", out=None):
         _reference(ax, FLIPS, stats(d["decoder|heldout"]), "per-window decoder, not stored")
         _finish(ax, ["central unit, stored", "window sheaf, stored", "window sheaf, not stored",
                      "per-window decoder, not stored"])
-        style.save_hopfield(fig, name, out)
+        style.save_hopfield(fig, "fig_hopfield_windows_recall")
+
+
+def fixed(d, settled):
+    """d: per-draw recall of "fixed", "central" and "nearest" by P; settled: {P: bool}, a
+    hollow marker where it is False (more than 5 of 100 read-outs change, on average over
+    the draws, when phase 2 runs ten times longer)."""
+    Ps = sorted(d["fixed"])
+    x = np.log2(Ps)
+    st = stats({P: d["fixed"][P] for P in Ps})
+    ok = np.array([bool(settled[P]) for P in Ps])
+    y = np.array([st[P]["mean"] for P in Ps])
+    with style.hopfield():
+        fig, ax = _fig()
+        _series(ax, x, stats({P: d["central"][P] for P in Ps}), BLUE, "o", label="central unit")
+        ax.fill_between(x, [st[P]["p10"] for P in Ps], [st[P]["p90"] for P in Ps], color=GREEN,
+                        alpha=BAND, lw=0)
+        ax.plot(x, y, color=GREEN, lw=1.1, zorder=3)
+        ax.plot(x[ok], y[ok], ls="none", marker="s", ms=3.4, color=GREEN, zorder=4)
+        ax.plot(x[~ok], y[~ok], ls="none", marker="s", ms=3.4, mfc="white", mec=GREEN, mew=0.9,
+                zorder=4)
+        _reference(ax, x, stats({P: d["nearest"][P] for P in Ps}), "nearest pattern")
+        hs = [Line2D([], [], color=BLUE, marker="o", ms=3.2, lw=1.1),
+              Line2D([], [], color=GREEN, marker="s", ms=3.4, lw=1.1)]
+        ls = ["central unit", "fixed stalks"]
+        if (~ok).any():
+            hs.append(Line2D([], [], color=GREEN, marker="s", ms=3.4, mfc="white", lw=0))
+            ls.append("fixed stalks, not settled")
+        hs.append(Line2D([], [], color="black", ls=":", lw=0.9))
+        ls.append("nearest pattern")
+        ax.set_ylim(0, 1.02)
+        ax.set_yticks([0, 0.5, 1])
+        ax.set_xlabel("stored patterns $P$", labelpad=1)
+        ax.set_ylabel("exact recall", labelpad=2)
+        ax.set_xticks(x)
+        ax.set_xticklabels([f"$2^{{{int(v)}}}$" for v in x])
+        ax.set_xlim(x[0] - 0.3, x[-1] + 0.3)
+        ax.legend(hs, ls, loc="lower left", frameon=False, fontsize=7.5, handlelength=2.2,
+                  borderaxespad=0.2, labelspacing=0.25)
+        style.save_hopfield(fig, "fig_hopfield_fixed_capacity")

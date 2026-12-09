@@ -1,15 +1,9 @@
-"""The batched retrieval engine: the central-unit sheaf's flow with explicit gradients.
+"""The central-unit sheaf's two-phase retrieval on a batch of cues, with the gradient written out.
 
-`sheaf.hopfield` builds the central unit as a CellularSheaf and retrieves through
-`sheaf.infer`. This module runs the SAME flow on a batch of cues with the gradient written
-out, which is what makes the held-out sweeps affordable; tests/test_engine.py checks the two
-agree (identical read-outs, states to rounding).
-
-State: pixels x (B, n) and the hub value h = s z (B, P); the stored code of pattern k
-is h = s b_k. A memory is the library X (P, n), a linear decoder (the hub map's first
-coordinate is h / s @ A, A = X for the central unit), anchors on the hub, and the
-constants gamma (pixel map gain, 1 in the paper), lam and s. Gradients reproduce the
-library's: a ReLU mask is 0 at an exact kink and sign(0) = 0.
+`sheaf.hopfield` builds the same sheaf as a CellularSheaf and retrieves through `sheaf.infer`;
+tests/test_engine.py checks that the two agree. The state is the pixels x (B, n) and the hub
+value h = s z (B, P), so one step size moves both. The gradients are the library's: a ReLU
+mask is 0 at an exact kink and sign(0) = 0.
 """
 
 from __future__ import annotations
@@ -18,38 +12,19 @@ from dataclasses import dataclass
 
 import torch
 
+from sheaf import hopfield as SH
+
 DT = torch.float64
-
-
-# ---------------------------------------------------------------------------- decoders
-
-class LinearDecoder:
-    """yhat(w) = A^T w, A (d, n); `codes` (P, d) holds the stored codes in w = z/s units."""
-
-    kind = "linear"
-
-    def __init__(self, A, codes):
-        self.A = A.to(DT)
-        self.codes = codes.to(DT)
-        self.d = self.A.shape[0]
-        self.offset = None
-
-    def __call__(self, w):
-        return w @ self.A
-
-
-def onehot_decoder(X):
-    """The central unit: A = X, stored codes the basis vectors, d = P."""
-    X = X.to(DT)
-    return LinearDecoder(X, torch.eye(X.shape[0], dtype=DT))
+LR, STEPS = SH.PHASE1["lr"], SH.PHASE1["steps"]      # gd, in each phase
+read = SH.read
 
 
 # ----------------------------------------------------------------------------- anchors
 
 @dataclass
 class Anchor:
-    """One anchor edge from the hub to a pinned zero. `weight` is the weight applied to
-    the hub value h, `cap` (capped) is in h units."""
+    """One anchor edge from the hub to a pinned zero. `weight` multiplies the hub value h,
+    `cap` (capped) is in h units."""
     kind: str
     weight: float
     cap: float = 0.0
@@ -66,23 +41,21 @@ def wall(rho):
     return Anchor("wall", rho)
 
 
-def anchor_energy(a, z, s):
+def anchor_energy(a, h, s):
     w = a.weight
     if a.kind == "capped":
-        return w * torch.clamp(z.abs(), max=a.cap).sum(-1)
+        return w * torch.clamp(h.abs(), max=a.cap).sum(-1)
     if a.kind == "wall":
-        return w / (2 * s ** 2) * (torch.relu(-z) ** 2).sum(-1)
+        return w / (2 * s ** 2) * (torch.relu(-h) ** 2).sum(-1)
     raise ValueError(a.kind)
 
 
-def anchor_grad(a, z, s):
-    """The gradient the library's maps and potentials give, ReLU masks and sign(0) = 0
-    included."""
+def anchor_grad(a, h, s):
     w = a.weight
     if a.kind == "capped":
-        return w * torch.sign(z) * (z.abs() <= a.cap)
+        return w * torch.sign(h) * (h.abs() <= a.cap)
     if a.kind == "wall":
-        return w / s ** 2 * torch.clamp(z, max=0)
+        return w / s ** 2 * torch.clamp(h, max=0)
     raise ValueError(a.kind)
 
 
@@ -90,37 +63,28 @@ def anchor_grad(a, z, s):
 
 @dataclass
 class Memory:
-    """A library X (P, n), a decoder, its anchors and the constants."""
+    """The library X (P, n), the anchors on the hub and the constants."""
     X: torch.Tensor
-    decoder: object
     anchors: tuple = ()
-    gamma: float = 1.0
-    lam: float = 0.05
-    s: float = 6.0
+    lam: float = SH.LAM
+    s: float = SH.S
+
+    def __post_init__(self):
+        self.X = self.X.to(DT)
 
     @property
     def P(self):
         return self.X.shape[0]
 
     @property
-    def n(self):
-        return self.X.shape[1]
-
-    @property
     def d(self):
-        return self.decoder.d
-
-    @property
-    def codes(self):
-        """Stored codes in h units, (P, d)."""
-        return self.s * self.decoder.codes
+        """The hub's dimension."""
+        return self.X.shape[0]
 
 
-def central(X, *, lam=0.05, omega=1.5, cap=0.35, zeta=10.0, s=6.0):
-    """The central-unit sheaf of X in the engine's terms (the constants of the paper)."""
-    X = X.to(DT)
-    return Memory(X, onehot_decoder(X), (capped(omega / s, cap * s), wall(zeta)),
-                  gamma=1.0, lam=lam, s=s)
+def central(X, *, lam=SH.LAM, omega=SH.OMEGA, cap=SH.CAP, zeta=SH.ZETA, s=SH.S):
+    """The central-unit sheaf of X with the paper's constants."""
+    return Memory(X, (capped(omega / s, cap * s), wall(zeta)), lam=lam, s=s)
 
 
 def _signed(x):
@@ -129,86 +93,73 @@ def _signed(x):
     return torch.relu(x) - torch.relu(-x)
 
 
-def base_energy(mem, x, z):
-    """The pixel-hub edges alone (no anchors), per state (B,)."""
-    g, lam = mem.gamma, mem.lam
-    data = 0.5 * g ** 2 * ((_signed(x) - mem.decoder(z / mem.s)) ** 2).sum(-1)
-    return data + 0.5 * lam ** 2 * ((x.abs() - 1) ** 2).sum(-1)
+def energy(mem, x, h):
+    """V per state (B,)."""
+    data = 0.5 * ((_signed(x) - (h / mem.s) @ mem.X) ** 2).sum(-1)
+    base = data + 0.5 * mem.lam ** 2 * ((x.abs() - 1) ** 2).sum(-1)
+    return base + sum(anchor_energy(a, h, mem.s) for a in mem.anchors)
 
 
-def energy(mem, x, z):
-    """The whole energy, per state (B,). A memory with its own `energy` supplies it."""
-    if hasattr(mem, "energy"):
-        return mem.energy(x, z)
-    return base_energy(mem, x, z) + sum(anchor_energy(a, z, mem.s) for a in mem.anchors)
-
-
-def grads(mem, x, z, *, need_x=True):
-    """(dV/dx or None, dV/dz). A memory with its own `grads` supplies them."""
+def grads(mem, x, h, *, need_x=True):
+    """(dV/dx or None, dV/dh). A memory with its own `grads` supplies them."""
     if hasattr(mem, "grads"):
-        return mem.grads(x, z, need_x=need_x)
-    g2, s = mem.gamma ** 2, mem.s
-    r = x - (z / s) @ mem.decoder.A
-    gz = -(g2 / s) * (r @ mem.decoder.A.T)
+        return mem.grads(x, h, need_x=need_x)
+    X, s = mem.X, mem.s
+    r = x - (h / s) @ X
+    gh = -(1 / s) * (r @ X.T)
     for a in mem.anchors:
-        gz = gz + anchor_grad(a, z, s)
+        gh = gh + anchor_grad(a, h, s)
     if not need_x:
-        return None, gz
-    gx = g2 * r * (x != 0).to(DT) + mem.lam ** 2 * (x.abs() - 1) * torch.sign(x)
-    return gx, gz
+        return None, gh
+    gx = r * (x != 0).to(DT) + mem.lam ** 2 * (x.abs() - 1) * torch.sign(x)
+    return gx, gh
+
+
+def step_bounds(mem):
+    """(L_code, L_joint): the curvature of the quadratic parts, on the hub alone and on
+    everything; gd is stable for lr < 2 / L. The kinks add none, the wall zeta / s^2."""
+    X, s = mem.X, mem.s
+    lam_max = float(torch.linalg.eigvalsh(X.T @ X).max()) if X.shape[1] < X.shape[0] \
+        else float(torch.linalg.eigvalsh(X @ X.T).max())
+    extra = 0.0
+    for a in mem.anchors:
+        if a.kind == "wall":
+            extra += a.weight / s ** 2
+    code = lam_max / s ** 2 + extra
+    return code, 1.0 + mem.lam ** 2 + code
 
 
 # --------------------------------------------------------------------------- retrieval
 
-def phase(mem, x, z, *, free_x, optimizer, lr, steps, momentum=0.9):
-    """`steps` of torch.optim.SGD's update (plain gd or heavy-ball momentum) on the hub,
-    and on the pixels too when free_x. lr is the step on the pixels and on h = s z."""
-    if optimizer not in ("gd", "momentum"):
-        raise ValueError(f"the engine runs gd or momentum, not {optimizer!r}")
-    bx = bz = None
+def phase(mem, x, h, *, free_x, lr, steps):
+    """`steps` gd steps of size lr on the hub, and on the pixels too when free_x."""
     for _ in range(steps):
-        gx, gz = grads(mem, x, z, need_x=free_x)
-        if optimizer == "momentum":
-            bz = gz.clone() if bz is None else momentum * bz + gz
-            gz = bz
-            if free_x:
-                bx = gx.clone() if bx is None else momentum * bx + gx
-                gx = bx
-        z = z - lr * gz
+        gx, gh = grads(mem, x, h, need_x=free_x)
+        h = h - lr * gh
         if free_x:
             x = x - lr * gx
-    return x, z
-
-
-def read(x):
-    """The sign read-out, with an exact 0 read as +1."""
-    return torch.where(x >= 0, 1.0, -1.0).to(DT)
-
-
-HEAT = dict(optimizer="gd", lr=0.02, steps=2000)
+    return x, h
 
 
 @dataclass
 class Retrieval:
     bits: torch.Tensor          # (B, n) sign read-out
     x: torch.Tensor             # (B, n) final pixels
-    z: torch.Tensor             # (B, d) final hub value h = s z
-    z1: torch.Tensor            # (B, d) hub value at the end of phase 1
+    h: torch.Tensor             # (B, d) final hub value h = s z
 
 
-def retrieve(mem, cues, *, phase1=HEAT, phase2=HEAT):
-    """The two-phase protocol from (cue, 0): phase 1 moves the hub with the pixels pinned,
-    phase 2 moves pixels and hub together."""
+def retrieve(mem, cues, *, steps=STEPS):
+    """The two-phase protocol from (cue, 0): `steps` gd steps on the hub with the pixels
+    pinned, then `steps` on pixels and hub together."""
     x = cues.to(DT).clone()
-    z = torch.zeros(x.shape[0], mem.d, dtype=DT)
+    h = torch.zeros(x.shape[0], mem.d, dtype=DT)
     with torch.no_grad():
-        x, z = phase(mem, x, z, free_x=False, **phase1)
-        z1 = z.clone()
-        x, z = phase(mem, x, z, free_x=True, **phase2)
-    return Retrieval(read(x), x, z, z1)
+        x, h = phase(mem, x, h, free_x=False, lr=LR, steps=steps)
+        x, h = phase(mem, x, h, free_x=True, lr=LR, steps=steps)
+    return Retrieval(read(x), x, h)
 
 
-def continue_flow(mem, x, z, *, lr, steps):
-    """More phase-2 gd from (x, z)."""
+def continue_flow(mem, x, h, *, steps, lr=LR):
+    """`steps` more phase-2 gd steps from (x, h)."""
     with torch.no_grad():
-        return phase(mem, x, z, free_x=True, optimizer="gd", lr=lr, steps=steps)
+        return phase(mem, x, h, free_x=True, lr=lr, steps=steps)

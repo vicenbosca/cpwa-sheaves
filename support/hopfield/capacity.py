@@ -9,14 +9,14 @@
     the 10x check  phase 2 carried on for 18 000 more gd steps (exact: gd keeps no state);
                    a read-out "changes" if any pixel's sign differs from the end of phase 2
 
-SELECTION of (omega, c) for each P in 16, 32, ..., 1024, as the code applies it:
+Selection of (omega, c) for each P in 16, 32, ..., 1024, as the code applies it:
     grid           omega in {0.75, 1.05, 1.5, 2.1, 3, 4.2, 6}, c in {0.2, 0.25, 0.3, 0.35,
                    0.42}, each cell run on the 5 selection draws 59000-59004 (zeta 10,
                    lambda 0.05)
     eligible       every run stable (lr L_code < 2 and lr L_joint < 2, closed-form curvature
                    of the quadratic parts) and finite, and a mean recall over the 5 draws > 0
     order          by mean recall, best first; ties to the smaller omega, then the smaller c
-    valid          the 10x check on the SAME 5 draws: every run finite, and on the worst
+    valid          the 10x check on the same 5 draws: every run finite, and on the worst
                    draw at most `cap` of the 100 read-outs change
     pick           the first valid cell in that order (validity checked lazily, in order)
     one extension  if the pick sits on an edge of either axis, one rung is added beyond it
@@ -28,11 +28,11 @@ SELECTION of (omega, c) for each P in 16, 32, ..., 1024, as the code applies it:
                    round 0 ranks that union and its extension is added to it
 Each pick is then run once on the held-out draws 59200-59229, with the 10x check.
 
-BASELINES. The Hebbian and projection rules (zeroed diagonal) on the same libraries and
+Baselines. The Hebbian and projection rules (zeroed diagonal) on the same libraries and
 cues, one asynchronous descent per cue (patterns.settle, at most 300 sweeps), unit order
 seeded 300000 + draw, one generator per (rule, P, draw).
 
-BOUNDEDNESS. Whether 0 lies in conv{xi^k}, decided exactly by Lawson-Hanson NNLS with a
+Boundedness. Whether 0 lies in conv{xi^k}, decided by Lawson-Hanson NNLS with a numerical
 certificate either way (convex weights with |Xi^T l| ~ 1e-15, or a w with
 min_k <xi^k, w> > 0); and, on two held-out draws per P > N, the largest |z_k|, sum_k |z_k|
 and |x_i| reached over every step of both phases.
@@ -46,13 +46,15 @@ import time
 import numpy as np
 import torch
 
-from . import engine, patterns
+from sheaf import hopfield as SH
+
+from . import engine, patterns, protocol
 
 DT = torch.float64
 N, K = 25, 5
 PS = (16, 32, 64, 128, 256, 512, 1024)
-S, LAM, ZETA = 6.0, 0.05, 10.0
-LR, STEPS, CONT = 0.02, 2000, 10
+S, LAM = SH.S, SH.LAM
+STEPS, CONT = engine.STEPS, 10
 COLLAPSE = 1e-3
 B = 100
 LIB_SEED, CUE_SEED, CLASSICAL_SEED = 0, 100000, 300000
@@ -71,9 +73,6 @@ TRAJ_DRAWS = HELDOUT[:2]
 
 def random_library(P, n, seed):
     """P random +-1 patterns of length n as (P, n), no two equal or complementary."""
-    if P > 2 ** (n - 1):
-        raise ValueError(f"only {2 ** (n - 1)} patterns of length {n} are pairwise "
-                         f"distinct up to sign, asked for {P}")
     rng = np.random.default_rng(seed)
     seen, rows = set(), []
     while len(rows) < P:
@@ -97,24 +96,8 @@ def cues(X, draw):
 
 
 def memory(X, omega, c):
-    """The central unit with cap omega min(|z|, c) and the wall zeta = 10."""
-    return engine.central(X, lam=LAM, omega=omega, cap=c, zeta=ZETA, s=S)
-
-
-def step_bounds(mem):
-    """(code curvature, joint curvature) of the quadratic parts: gd on the hub alone is
-    stable for lr < 2 / L_code, gd on everything for lr < 2 / L_joint. The kinks add none;
-    the wall adds zeta / s^2."""
-    A = mem.decoder.A
-    g2, s = mem.gamma ** 2, mem.s
-    lam_max = float(torch.linalg.eigvalsh(A.T @ A).max()) if A.shape[1] < A.shape[0] \
-        else float(torch.linalg.eigvalsh(A @ A.T).max())
-    extra = 0.0
-    for a in mem.anchors:
-        if a.kind == "wall":
-            extra += a.weight / s ** 2
-    code = g2 * lam_max / s ** 2 + extra
-    return code, g2 + mem.lam ** 2 + code
+    """The central unit with cap omega min(|z|, c) and the paper's lambda, zeta and s."""
+    return engine.central(X, omega=omega, cap=c)
 
 
 # ------------------------------------------------------------------------------ runs
@@ -127,31 +110,20 @@ def key(j):
 
 
 def job(P, cell, draw, *, cont, cues_out=False):
-    """One (cell, draw). `cues_out` keeps the per-cue arrays (the held-out runs)."""
+    """One (cell, draw). `cues_out` keeps the per-cue arrays (the held-out runs); they
+    include the 10x check, so it needs `cont`."""
+    if cues_out and not cont:
+        raise ValueError("cues_out needs cont")
     j = dict(ver=VER, N=N, k=K, P=P, arm="capwall", draw=draw, cont=bool(cont),
              npz=bool(cues_out), omega=float(cell["omega"]), c=float(cell["c"]), nu=0.0)
     j["key"] = key(j)
     return j
 
 
-def heat(mem, x0, h0):
-    """The heat-flow protocol from (x0, h0): (x, h) at the end of phase 2."""
-    with torch.no_grad():
-        x, h = engine.phase(mem, x0.clone(), h0.clone(), free_x=False, optimizer="gd",
-                            lr=LR, steps=STEPS)
-        x, h = engine.phase(mem, x, h, free_x=True, optimizer="gd", lr=LR, steps=STEPS)
-    return x, h
-
-
-def committed(mem, z, src, c):
-    """Exactly one |z_k| > c, and it is the source's coordinate."""
+def committed(z, src, c):
+    """Exactly one |z_k| > c, and k is the source."""
     past = z.abs() > c
-    want = mem.decoder.codes[src] > 0.5
-    return (past.sum(1) == 1) & (past == want).all(1)
-
-
-def hits(bits, X, src):
-    return (bits == X[src]).all(1)
+    return (past.sum(1) == 1) & past[torch.arange(len(src)), src]
 
 
 def run_one(j):
@@ -163,32 +135,31 @@ def run_one(j):
     q, src = cues(X, j["draw"])
     mem = memory(X, j["omega"], j["c"])
     rec = dict(j)
-    code_b, joint_b = step_bounds(mem)
-    code_l, joint_l = LR * code_b, LR * joint_b
+    code_b, joint_b = engine.step_bounds(mem)
+    code_l, joint_l = engine.LR * code_b, engine.LR * joint_b
     rec.update(lrL_code=code_l, lrL_joint=joint_l)
     if code_l >= 2 or joint_l >= 2:
         rec.update(unstable=True, finite=None, seconds=time.time() - t0)
         return rec
-    x, h = heat(mem, q, torch.zeros(len(q), mem.d, dtype=DT))
+    r = engine.retrieve(mem, q)
+    x, h, bits = r.x, r.h, r.bits
     finite = bool(torch.isfinite(x).all() and torch.isfinite(h).all())
     z = h / S
-    bits = engine.read(x)
-    hit = hits(bits, X, src)
+    hit = protocol.hits(X, bits, src)
     zmax = z.abs().max(1).values
     rec.update(unstable=False, finite=finite, recall=float(hit.double().mean()),
                zmax_median=float(zmax.median()), absx=float(x.abs().mean()),
                zneg=float((-z).clamp_min(0).max(1).values.mean()),
                collapsed=float((z.abs() < COLLAPSE).all(1).double().mean()))
-    com = committed(mem, z, src, j["c"])
+    com = committed(z, src, j["c"])
     rec.update(committed=float(com.double().mean()),
                committed_readout=float((com & hit).double().mean()))
-    changed = None
     if j["cont"]:
-        x2, h2 = engine.continue_flow(mem, x.clone(), h.clone(), lr=LR, steps=(CONT - 1) * STEPS)
+        x2, h2 = engine.continue_flow(mem, x.clone(), h.clone(), steps=(CONT - 1) * STEPS)
         bits2 = engine.read(x2)
         changed = (bits2 != bits).any(1)
         rec.update(changed=float(changed.double().mean()), changed_n=int(changed.sum()),
-                   recall_cont=float(hits(bits2, X, src).double().mean()),
+                   recall_cont=float(protocol.hits(X, bits2, src).double().mean()),
                    finite_cont=bool(torch.isfinite(x2).all() and torch.isfinite(h2).all()))
     if j["npz"]:
         ref = patterns.references(X, q, src, K)
@@ -322,7 +293,7 @@ def history(have, P):
 
 
 def picked(have, P, ext, cmax):
-    """The pick on the ladder `ext` gives under the cap `cmax`, in the shipped format."""
+    """The pick on the ladder `ext` gives under the cap `cmax`, as picks.json records it."""
     lad = ladders(ext)
     p, examined, done = pick(have, P, cells_of(lad), cmax)
     return dict(ctx="n25", N=N, k=K, P=P, arm="capwall", pick=p, done=done,
@@ -548,10 +519,7 @@ def hull(X):
         lam = lam / lam.sum()
         return True, float(np.abs(X.T @ lam).max())
     w = -r[:n]
-    margin = float((X @ w).min() / np.linalg.norm(w))
-    if margin <= 0:
-        raise RuntimeError("NNLS returned neither certificate")
-    return False, margin
+    return False, float((X @ w).min() / np.linalg.norm(w))
 
 
 def wendel(P, n):
@@ -581,12 +549,12 @@ def traj_one(j):
     with torch.no_grad():
         for free in (False, True):
             for _ in range(STEPS):
-                x, h = engine.phase(mem, x, h, free_x=free, optimizer="gd", lr=LR, steps=1)
+                x, h = engine.phase(mem, x, h, free_x=free, lr=engine.LR, steps=1)
                 z = h / S
                 zmax = max(zmax, float(z.abs().max()))
                 z1max = max(z1max, float(z.abs().sum(1).max()))
                 xmax = max(xmax, float(x.abs().max()))
-    recall = float(hits(engine.read(x), X, src).double().mean())
+    recall = float(protocol.hits(X, engine.read(x), src).double().mean())
     return dict(j, zmax=zmax, z1max=z1max, xmax=xmax, recall=recall)
 
 
@@ -594,47 +562,3 @@ def traj_job(P, cell, draw):
     j = dict(P=P, draw=draw, omega=cell["omega"], c=cell["c"])
     j["key"] = f"traj|P{P}|d{draw}|om{cell['omega']:.6g}|c{cell['c']:.6g}"
     return j
-
-
-# ----------------------------------------------------------------------------- figure
-
-BLUE, GREY, DARK, MAGENTA, ORANGE = "#1f6feb", "#57606a", "#24292f", "#b63679", "#eb6834"
-ROWS = [("capwall", "central-unit sheaf", BLUE, "-", "o"),
-        ("projection", "projection rule", MAGENTA, "-.", "D"),
-        ("nn", "nearest pattern", GREY, "--", "s"),
-        ("map", "MAP", DARK, ":", "^")]
-HEBBIAN = ("hebbian", "Hebbian rule", ORANGE, (0, (5, 1.5)), "v")
-
-
-def figure(summ, base, name="fig_hopfield_capacity", out=None):
-    """Exact recall against P (log scale): the sheaf with its 10-90% band across draws, the
-    projection rule, nearest pattern and MAP; the Hebbian rule only if it clears 0.01."""
-    import matplotlib.pyplot as plt
-    from .. import style
-    cells = summ["cells"]
-    x = np.log2(PS)
-
-    def get(f, q="mean"):
-        return np.array([cells[f"n25|capwall|{P}"][f][q] for P in PS])
-
-    with style.hopfield():
-        fig, ax = plt.subplots(figsize=(3.3, 2.6))
-        fig.subplots_adjust(left=0.15, right=0.97, top=0.97, bottom=0.16)
-        ax.fill_between(x, get("recall", "p10"), get("recall", "p90"), color=BLUE,
-                        alpha=0.18, lw=0)
-        rows = ROWS + ([HEBBIAN] if base["hebbian_plotted"] else [])
-        for key_, label, colour, ls, mk in rows:
-            if key_ in ("projection", "hebbian"):
-                y = np.array([base["rows"][f"{key_}|{P}"]["recall"]["mean"] for P in PS])
-            else:
-                y = get("recall" if key_ == "capwall" else key_)
-            ax.plot(x, y, color=colour, ls=ls, marker=mk, ms=3.2, lw=1.1, label=label,
-                    zorder=3 if key_ == "capwall" else 2)
-        ax.set_xticks(x)
-        ax.set_xticklabels([f"$2^{{{int(v)}}}$" for v in x])
-        ax.set_xlim(x[0] - 0.3, x[-1] + 0.3)
-        ax.set_ylim(0, 1.02)
-        ax.set_xlabel("stored patterns $P$")
-        ax.set_ylabel("exact recall")
-        ax.legend(loc="lower left", fontsize=7.5, handlelength=2.6)
-        style.save_hopfield(fig, name, out)

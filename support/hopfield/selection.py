@@ -6,17 +6,17 @@ cell is scored by the heat-flow protocol (gd at lr 0.02, 2000 steps with the pix
 pinned, then 2000 with every vertex free) on 100 cues per draw at 4, 7 and 10 flipped
 pixels, cues from patterns.flip_cues with seed 100000 + draw.
 
-    rank     every cell on draws 59000-59004
+    rank       every cell on draws 59000-59004
     shortlist  the six best cells by mean recall over the rank band's three levels, among
-             those whose certified share (exactly one |z_k| > c and the read-out is that
-             pattern) is at least 0.8 at 4 and at 7 flips
-    screen   the shortlist on draws 59100-59129; on the first ten of these draws, phase 2
-             is then run 10x longer (18000 more gd steps) and the share of read-outs that
-             change is recorded
-    rule     a cell is valid when at least 85% of its screen cues at 4 and at 7 flips end
-             with exactly one |z_k| > c, and at most 1% of read-outs change under the
-             10x continuation at 4, 7 and 10 flips (worst draw); the pick is the valid cell
-             with the most screen cues recalled over the three levels
+               those whose certified share (exactly one |z_k| > c and the read-out is that
+               pattern) is at least 0.8 at 4 and at 7 flips
+    screen     the shortlist on draws 59100-59129; on the first ten of these draws, phase 2
+               is then run 10x longer (18000 more gd steps) and the share of read-outs that
+               change is recorded
+    rule       a cell is valid when at least 85% of its screen cues at 4 and at 7 flips end
+               with exactly one |z_k| > c, and at most 1% of read-outs change under the
+               10x continuation at 4, 7 and 10 flips (worst draw); the pick is the valid
+               cell with the most screen cues recalled over the three levels
 
 "Exactly one |z_k| > c" is 1 - commit0 - commit2 per record (the shares with none, and with
 two or more, coordinates past the cap), counted as round(100 x share) per record so no
@@ -30,23 +30,21 @@ import time
 
 import torch
 
+from sheaf import hopfield as SH
+
 from . import engine, patterns
 
-DT = torch.float64
-S, LAM, ZETA = 6.0, 0.05, 10.0
+S, LAM, ZETA = SH.S, SH.LAM, SH.ZETA
 GRID = dict(kappa=(0.125, 0.175, 0.25, 0.35, 0.5, 0.7, 1.0),
             capf=(0.2, 0.25, 0.3, 0.35, 0.42))
 LEVELS = (4, 7, 10)
 B = 100
 BANDS = {"rank": tuple(range(59000, 59005)), "screen": tuple(range(59100, 59130))}
-HEAT = dict(optimizer="gd", lr=0.02, steps=2000)
 CONT = 10                       # phase 2 continued to 10x its length
 CONT_DRAWS = 10                 # ... on the first ten draws of the screen band
 SHORTLIST, RANK_CERT = 6, 0.8
 FLOOR, CHANGED_MAX = 0.85, 0.01
 VER = 2
-COMPARE = ("recall", "stored", "other", "cert", "absx", "zmax", "zneg", "commit0", "commit2",
-           "L_code", "L_joint", "cert_cont", "recall_cont", "changed", "unstable")
 
 
 def key(job):
@@ -69,22 +67,7 @@ def job(cell, k, draw, band):
 def memory(cell, X):
     """The central unit with anchors kappa sum min(|h|, c s) and zeta / 2 ||relu(-z)||^2."""
     anchors = (engine.capped(cell["kappa"], cell["capf"] * S), engine.wall(ZETA))
-    return engine.Memory(X, engine.onehot_decoder(X), anchors, lam=LAM, s=S)
-
-
-def step_bounds(mem):
-    """(code curvature, joint curvature) of the quadratic parts: gd on the code is stable
-    for lr < 2 / L_code, gd on everything for lr < 2 / L_joint. Kinks add none."""
-    A = mem.decoder.A
-    g2, s = mem.gamma ** 2, mem.s
-    lam_max = float(torch.linalg.eigvalsh(A.T @ A).max()) if A.shape[1] < A.shape[0] \
-        else float(torch.linalg.eigvalsh(A @ A.T).max())
-    extra = 0.0
-    for a in mem.anchors:
-        if a.kind == "wall":
-            extra += a.weight / s ** 2
-    code = g2 * lam_max / s ** 2 + extra
-    return code, g2 + mem.lam ** 2 + code
+    return engine.Memory(X, anchors, lam=LAM, s=S)
 
 
 def outcomes(bits, X, src):
@@ -98,17 +81,17 @@ def outcomes(bits, X, src):
     return correct, stored, ~(correct | stored)
 
 
-def committed(z, thr):
+def n_past(h, thr):
     """How many coordinates of the hub value are past `thr` in magnitude, per cue."""
-    return (z.abs() > thr).sum(1)
+    return (h.abs() > thr).sum(1)
 
 
-def certified(bits, z, X, thr):
+def certified(bits, h, X, thr):
     """Exactly one coordinate past `thr`, and the read-out is its pattern with its sign."""
     n = X.shape[1]
-    one = committed(z, thr) == 1
-    mu = z.abs().argmax(1)
-    sign = torch.sign(z[torch.arange(len(mu)), mu])
+    one = n_past(h, thr) == 1
+    mu = h.abs().argmax(1)
+    sign = torch.sign(h[torch.arange(len(mu)), mu])
     match = (bits * X[mu]).sum(1) * sign == n
     return one & match
 
@@ -121,29 +104,27 @@ def run_one(j):
     cues, src = patterns.flip_cues(X, j["k"], B, seed=100000 + j["draw"])
     mem = memory(j, X)
     rec = dict(j, key=key(j))
-    code_L, joint_L = step_bounds(mem)
-    lr = HEAT["lr"]
+    code_L, joint_L = engine.step_bounds(mem)
     rec.update(L_code=code_L, L_joint=joint_L)
-    if lr * joint_L >= 2.0 or lr * code_L >= 2 * 1.9:
+    if engine.LR * joint_L >= 2.0:
         rec.update(recall=None, unstable=True, seconds=time.time() - t0)
         return rec
-    r = engine.retrieve(mem, cues, phase1=HEAT, phase2=HEAT)
+    r = engine.retrieve(mem, cues)
     ok, st, ot = outcomes(r.bits, X, src)
-    z = r.z
-    thr = j["capf"] * S
-    cert = certified(r.bits, z, X, thr)
+    h = r.h
+    thr = j["capf"] * S                                 # c, in h units
+    cert = certified(r.bits, h, X, thr)
     rec.update(recall=float(ok.double().mean()), stored=float(st.double().mean()),
                other=float(ot.double().mean()), cert=float(cert.double().mean()),
                absx=float(r.x.abs().mean()),
-               zmax=float(z.abs().max(1).values.mean() / S),
-               zneg=float((-z).clamp_min(0).max(1).values.mean() / S),
-               commit0=float((committed(z, thr) == 0).double().mean()),
-               commit2=float((committed(z, thr) >= 2).double().mean()))
+               zmax=float(h.abs().max(1).values.mean() / S),
+               zneg=float((-h).clamp_min(0).max(1).values.mean() / S),
+               commit0=float((n_past(h, thr) == 0).double().mean()),
+               commit2=float((n_past(h, thr) >= 2).double().mean()))
     if j["cont"]:
-        x2, z2 = engine.continue_flow(mem, r.x, r.z, lr=HEAT["lr"],
-                                      steps=(CONT - 1) * HEAT["steps"])
+        x2, h2 = engine.continue_flow(mem, r.x, r.h, steps=(CONT - 1) * engine.STEPS)
         bits2 = engine.read(x2)
-        rec.update(cert_cont=float(certified(bits2, z2, X, thr).double().mean()))
+        rec.update(cert_cont=float(certified(bits2, h2, X, thr).double().mean()))
         ok2, _, _ = outcomes(bits2, X, src)
         rec.update(recall_cont=float(ok2.double().mean()),
                    changed=float((bits2 != r.bits).any(1).double().mean()))
@@ -158,17 +139,15 @@ def _mean(v):
 
 
 def summary(have, cell, band):
-    """Per level: mean recall and certified share, worst changed; None if incomplete."""
+    """Per level: mean recall and certified share; None if incomplete."""
     out = {}
     for k in LEVELS:
         recs = [have.get(key(job(cell, k, d, band))) for d in BANDS[band]]
         recs = [r for r in recs if r is not None]
         if not recs or any(r.get("unstable") for r in recs):
             return None
-        ch = [r["changed"] for r in recs if "changed" in r]
         out[k] = dict(recall=_mean([r["recall"] for r in recs]),
-                      cert=_mean([r["cert"] for r in recs]),
-                      changed=max(ch) if ch else None, n=len(recs))
+                      cert=_mean([r["cert"] for r in recs]))
     return out
 
 

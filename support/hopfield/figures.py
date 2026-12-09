@@ -1,5 +1,6 @@
-"""The digit figures of the paper (fig:hopfield-retrieval): the stored patterns, one cue's
-retrieval traced through both phases, and held-out recall against flipped pixels."""
+"""The central-unit figures of the paper: the stored digits, one cue's retrieval traced
+through both phases and held-out recall against flipped pixels (fig:hopfield-retrieval), and
+recall against the number of stored patterns (fig:hopfield-capacity)."""
 
 from __future__ import annotations
 
@@ -7,9 +8,10 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 from .. import style
+from ..style import BLUE, DARK, GREEN, GREY, MAGENTA, ORANGE
 from . import patterns
+from .capacity import PS
 
-BLUE, GREEN, GREY, DARK, MAGENTA = "#1f6feb", "#0b8a3d", "#57606a", "#24292f", "#b63679"
 SIZE = (3.3, 2.6)
 TILE_STEPS = (20, 100, 500)            # phase-2 steps shown between the ends
 TILE_FONT = 6.5
@@ -17,8 +19,8 @@ TILE_FONT = 6.5
 
 def tile(ax, img):
     """One 7x5 pixel tile: magma_r on [-1, 1], nearest-neighbour cells, a thin frame."""
-    im = ax.imshow(patterns.images(img), cmap="magma_r", vmin=-1, vmax=1,
-                   interpolation="nearest")
+    im = ax.imshow(np.asarray(img).reshape(patterns.ROWS, patterns.COLS), cmap="magma_r",
+                   vmin=-1, vmax=1, interpolation="nearest")
     ax.set_xticks([])
     ax.set_yticks([])
     for sp in ax.spines.values():
@@ -27,7 +29,7 @@ def tile(ax, img):
     return im
 
 
-def digits(X, name="fig_hopfield_digits", out=None):
+def digits(X):
     """The stored patterns xi^0 ... xi^9 in one row, full text width."""
     P = X.shape[0]
     W, Hh = 6.8, 1.1
@@ -41,10 +43,10 @@ def digits(X, name="fig_hopfield_digits", out=None):
             ax = fig.add_axes([x0 / W, below / Hh, w / W, h / Hh])
             tile(ax, X[k].numpy())
             ax.set_title(rf"$\xi^{{{k}}}$", fontsize=TILE_FONT, pad=2)
-        style.save_hopfield(fig, name, out)
+        style.save_hopfield(fig, "fig_hopfield_digits")
 
 
-def trace(xs, zs, k, source, cap, steps, name="fig_hopfield_trace", out=None):
+def trace(xs, zs, k, source, cap, steps):
     """One cue's retrieval: the pixels at a few steps over the hidden code coordinates.
     xs (T, N), zs (T, P) hold every state, the end of phase 1 at index `steps`; k is the
     source pattern's index and `source` its pixels."""
@@ -83,7 +85,7 @@ def trace(xs, zs, k, source, cap, steps, name="fig_hopfield_trace", out=None):
         ax.set_xticks([0, 1000, 2000, 3000, 4000])
         ax.set_xlabel("step")
         ax.set_ylabel(r"$z_k$ (1 at the stored code $b_k$)", fontsize=7.5)
-        style.save_hopfield(fig, name, out)
+        style.save_hopfield(fig, "fig_hopfield_trace")
 
 
 RECALL_ROWS = [("sheaf", "central-unit sheaf", BLUE, "-", "o"),
@@ -92,7 +94,7 @@ RECALL_ROWS = [("sheaf", "central-unit sheaf", BLUE, "-", "o"),
                ("projection", "projection rule", MAGENTA, "-.", "D")]
 
 
-def recall(summary, name="fig_hopfield_recall", out=None):
+def recall(summary):
     """Held-out recall against flipped pixels: means over draws, the sheaf's 10-90% band.
     `summary` is protocol.summarize's {key: {m: {mean, p10, p90}}}."""
     levels = sorted(summary["sheaf"])
@@ -112,4 +114,44 @@ def recall(summary, name="fig_hopfield_recall", out=None):
         ax.set_xlabel("flipped pixels")
         ax.set_ylabel("exact recall")
         ax.legend(loc="lower left", fontsize=7.5, handlelength=2.6)
-        style.save_hopfield(fig, name, out)
+        style.save_hopfield(fig, "fig_hopfield_recall")
+
+
+CAPACITY_ROWS = [("capwall", "central-unit sheaf", BLUE, "-", "o"),
+                 ("projection", "projection rule", MAGENTA, "-.", "D"),
+                 ("nn", "nearest pattern", GREY, "--", "s"),
+                 ("map", "MAP", DARK, ":", "^")]
+HEBBIAN_ROW = ("hebbian", "Hebbian rule", ORANGE, (0, (5, 1.5)), "v")
+
+
+def capacity(summ, base):
+    """Exact recall against P (log scale): the sheaf with its 10-90% band across draws, the
+    projection rule, nearest pattern and MAP; the Hebbian rule only if it clears 0.01.
+    `summ` and `base` are capacity.capacity_summary's and capacity.baselines_summary's."""
+    cells = summ["cells"]
+    x = np.log2(PS)
+
+    def get(f, q="mean"):
+        return np.array([cells[f"n25|capwall|{P}"][f][q] for P in PS])
+
+    with style.hopfield():
+        fig, ax = plt.subplots(figsize=SIZE)
+        fig.subplots_adjust(left=0.15, right=0.97, top=0.97, bottom=0.16)
+        ax.fill_between(x, get("recall", "p10"), get("recall", "p90"), color=BLUE,
+                        alpha=0.18, lw=0)
+        rows = CAPACITY_ROWS + ([HEBBIAN_ROW] if base["hebbian_plotted"] else [])
+        for key, label, color, ls, mk in rows:
+            if key in ("projection", "hebbian"):
+                y = np.array([base["rows"][f"{key}|{P}"]["recall"]["mean"] for P in PS])
+            else:
+                y = get("recall" if key == "capwall" else key)
+            ax.plot(x, y, color=color, ls=ls, marker=mk, ms=3.2, lw=1.1, label=label,
+                    zorder=3 if key == "capwall" else 2)
+        ax.set_xticks(x)
+        ax.set_xticklabels([f"$2^{{{int(v)}}}$" for v in x])
+        ax.set_xlim(x[0] - 0.3, x[-1] + 0.3)
+        ax.set_ylim(0, 1.02)
+        ax.set_xlabel("stored patterns $P$")
+        ax.set_ylabel("exact recall")
+        ax.legend(loc="lower left", fontsize=7.5, handlelength=2.6)
+        style.save_hopfield(fig, "fig_hopfield_capacity")

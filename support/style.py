@@ -1,18 +1,16 @@
-"""The paper's three figure styles, as context managers, and the saving conventions.
+"""The paper's three figure styles, its colours, and how each style saves.
 
-    toy       the trap and two-pattern panels: serif (DejaVu), 11/14 pt, 300 dpi,
-              tight bounding box, transparent
-    nn        the network figures: Computer Modern 9 pt, 150 dpi, tight box, 0.02 in pad
-    hopfield  the associative-memory figures: Computer Modern 9 pt, 300 dpi, full canvas
+    toy       trap and two-pattern panels: DejaVu Serif 11/14 pt; 300 dpi, tight box, transparent
+    nn        network figures: Computer Modern 9 pt; 150 dpi, tight box, 0.02 in pad
+    hopfield  associative-memory figures: Computer Modern 9 pt; 300 dpi, full canvas
 
-cmr10 ships with matplotlib, so no TeX installation is needed. Each style is applied with
-`with style.toy(): ...` around both drawing and saving, so the three never leak into one
-another inside one notebook. Saving closes the figure; in a notebook the saved PNG is shown.
+Computer Modern is matplotlib's own cmr10, so no TeX installation is needed. Draw and save
+inside `with style.nn(): ...`; saving writes figures/<name>.pdf and .png, closes the figure
+and, in a notebook, shows the PNG.
 """
 
 from __future__ import annotations
 
-import contextlib
 import logging
 from pathlib import Path
 
@@ -23,6 +21,9 @@ logging.getLogger("fontTools").setLevel(logging.ERROR)
 
 ROOT = Path(__file__).resolve().parent.parent
 FIGURES = ROOT / "figures"
+
+BLUE, GREEN, GREY = "#1f6feb", "#0b8a3d", "#57606a"
+DARK, MAGENTA, ORANGE = "#24292f", "#b63679", "#eb6834"
 
 TOY_RC = {"font.size": 11, "axes.labelsize": 14, "xtick.labelsize": 11,
           "ytick.labelsize": 11, "font.family": "serif", "mathtext.fontset": "cm",
@@ -55,33 +56,26 @@ HOPFIELD_RC = {
 }
 
 
-@contextlib.contextmanager
-def _context(rc):
-    with plt.rc_context(rc):
-        yield
-
-
 def toy():
-    return _context(TOY_RC)
+    return plt.rc_context(TOY_RC)
 
 
 def nn():
-    return _context(NN_RC)
+    return plt.rc_context(NN_RC)
 
 
 def hopfield():
-    return _context(HOPFIELD_RC)
+    return plt.rc_context(HOPFIELD_RC)
 
 
-def _path(name, out):
-    out = FIGURES if out is None else Path(out)
-    out.mkdir(parents=True, exist_ok=True)
-    return out
+def _figures():
+    FIGURES.mkdir(exist_ok=True)
+    return FIGURES
 
 
 def _done(fig, png, dpi):
-    """Close the figure; inside IPython, show the saved PNG at its print size (100 px per
-    inch), embedded at 1.5x that resolution so the notebook stays small."""
+    """Close the figure; in a notebook, show the saved PNG at its print size (100 px per
+    inch), embedded at 1.5 times that resolution."""
     plt.close(fig)
     try:
         from IPython import get_ipython
@@ -101,22 +95,22 @@ def _done(fig, png, dpi):
     display(Image(data=buf.getvalue(), width=width))
 
 
-def save_toy(fig, name, out=None):
-    out = _path(name, out)
+def save_toy(fig, name):
+    out = _figures()
     for ext in ("pdf", "png"):
         fig.savefig(out / f"{name}.{ext}", dpi=300, bbox_inches="tight", transparent=True)
     _done(fig, out / f"{name}.png", 300)
 
 
-def save_nn(fig, name, out=None):
-    out = _path(name, out)
+def save_nn(fig, name):
+    out = _figures()
     fig.savefig(out / f"{name}.pdf", bbox_inches="tight", pad_inches=0.02)
     fig.savefig(out / f"{name}.png", bbox_inches="tight", pad_inches=0.02, dpi=150)
     _done(fig, out / f"{name}.png", 150)
 
 
-def save_hopfield(fig, name, out=None):
-    out = _path(name, out)
+def save_hopfield(fig, name):
+    out = _figures()
     for ext in ("pdf", "png"):
         fig.savefig(out / f"{name}.{ext}", dpi=300)
     _done(fig, out / f"{name}.png", 300)

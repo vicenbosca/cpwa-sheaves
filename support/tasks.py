@@ -25,17 +25,18 @@ def saddle(X):
     return x1 ** 2 - x2 ** 2 + 0.5 * torch.sin(2 * x1)
 
 
-def regression_data(func, *, n_train=300, n_test=100, input_range=(-2.0, 2.0),
+def regression_data(func, *, dim=2, n_train=300, n_test=100, input_range=(-2.0, 2.0),
                     noise_std=0.02, seed=42):
-    """Inputs uniform on [lo, hi]^2, targets func(X) plus Gaussian noise.
+    """Inputs uniform on [lo, hi]^dim, targets func(X) plus Gaussian noise.
 
-    Returns (X_train, Y_train, X_test, Y_test) with X (n, 2) and Y (n, 1).
+    Returns (X_train, Y_train, X_test, Y_test) with X (n, dim) and Y (n, 1).
     """
     g = torch.Generator().manual_seed(seed)
     n = n_train + n_test
     lo, hi = input_range
-    X = torch.rand(n, 2, generator=g, dtype=DTYPE) * (hi - lo) + lo
-    Y = func(X) + torch.randn(n, 1, generator=g, dtype=DTYPE) * noise_std
+    X = torch.rand(n, dim, generator=g, dtype=DTYPE) * (hi - lo) + lo
+    Y = func(X)
+    Y = Y + torch.randn(Y.shape, generator=g, dtype=DTYPE) * noise_std
     return X[:n_train], Y[:n_train], X[n_train:], Y[n_train:]
 
 

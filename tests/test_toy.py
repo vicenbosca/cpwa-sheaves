@@ -28,12 +28,9 @@ def test_trap_flows_end_where_the_paper_says():
     """tab:trap-optimizers: heat flow and RMSProp reach (0, 1) from the two starts
     (+-1, 1) only; Momentum and Adam from all seven."""
     sh = toy.trap_sheaf()
-    settings = {"gd": dict(optimizer="gd", lr=0.03),
-                "momentum": dict(optimizer="momentum", lr=0.0065, momentum=0.9),
-                "rmsprop": dict(optimizer="rmsprop", lr=0.012, alpha=0.999, eps=1e-8),
-                "adam": dict(optimizer="adam_nobc", lr=0.03, betas=(0.9, 0.999), eps=1e-8)}
-    want = {"gd": "GGTTTTT", "momentum": "GGGGGGG", "rmsprop": "GGTTTTT", "adam": "GGGGGGG"}
-    for name, kw in settings.items():
+    want = {"heat flow": "GGTTTTT", "Momentum": "GGGGGGG", "RMSProp": "GGTTTTT",
+            "Adam": "GGGGGGG"}
+    for name, kw in toy.TRAP_FLOWS.items():
         runs = toy.flow(sh, toy.TRAP_STARTS, 20000, **kw)
         got = "".join("G" if toy.reaches_section(runs[:, b]) else "T"
                       for b in range(runs.shape[1]))

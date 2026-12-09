@@ -11,12 +11,9 @@ X = patterns.digits()
 STEPS = 300
 
 
-def _engine_heat(mem, cues, steps=STEPS, lr=0.02):
-    with torch.no_grad():
-        x = cues.clone()
-        h = torch.zeros(len(x), mem.d, dtype=torch.float64)
-        x, h = engine.phase(mem, x, h, free_x=False, optimizer="gd", lr=lr, steps=steps)
-        return engine.phase(mem, x, h, free_x=True, optimizer="gd", lr=lr, steps=steps)
+def _engine_heat(mem, cues):
+    r = engine.retrieve(mem, cues, steps=STEPS)
+    return r.x, r.h
 
 
 def test_rewired_graphs_are_connected_with_the_grid_degrees():
@@ -63,7 +60,7 @@ def test_window_engine_is_the_library():
         xs = infer(sheaf, xs, free=list(range(n, n + mem.Wn)), cost=cost, optimizer="gd",
                    lr=0.02, steps=1).x
         with torch.no_grad():
-            xe, he = engine.phase(mem, xe, he, free_x=False, optimizer="gd", lr=0.02, steps=1)
+            xe, he = engine.phase(mem, xe, he, free_x=False, lr=0.02, steps=1)
         hL = torch.cat(xs[n:n + mem.Wn], -1)
         gap = (hL - he).abs()
         if float(gap.max()) > 1e-12:

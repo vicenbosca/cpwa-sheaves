@@ -2,38 +2,24 @@
 iteration's curvature, the weight norms, and the fully relaxed arm.
 
 Every run is a regression run of tab:nn-hyper ([2,30,1] or [2,10,8,1], the paraboloid,
-20000 steps, recorded every 100), at the cells of `protocol.SHIPPED`.
+20000 steps, recorded every 100), at the cells of `protocol.PAPER`.
 
-    joint_run      one joint-diffusion run, exactly as the sweep runs it (`arcs.run_one`'s
-                   training call), optionally with another map optimizer, the simultaneous
-                   update, or a map-step hook
-    Probe          the hook that measures, at ~60 log-spaced outer steps k, the per-pattern
+    joint_run      one joint-diffusion run as the sweep runs it, optionally with another map
+                   optimizer, the simultaneous update, or a map-step hook
+    Probe          the hook that measures, at 60 log-spaced outer steps k, the per-pattern
                    relaxation gap Psi_m(A_k) - Psi_m(A*), the top eigenvalue lam_max of the
                    stalk Hessian and lam_max * eta_A / 2, and at 1H ||W2||^2
-    NormProbe      the hook that logs every layer's ||W_l||^2, ||b_l||^2 at the same steps
-                   and at k = 10000
+    NormProbe      the hook that logs ||W_l||^2 of every layer after the first at CAPTURE
     relaxed_curve  1H, no stalk step: before every map step the hidden stalk is set to its
                    exact minimizer a1* = r + e W2^T / (1 + ||W2||^2), then one map step
     relaxed2_curve 2H, the same with the stalks solved to a local minimum by `exact_solve`,
                    warm-started from the previous step's solution (the forward pass at k = 1)
-    tune           the map rate of a relaxed arm, by the sweep's protocol
+    tune           the map rate of a relaxed arm
 
 At outer step k a hook sees the stalks after the k-th stalk step and the maps the k-th map
 gradient is taken at (theta_{k-1}); every number here uses that pairing. Psi_m is the
 energy of training pattern m, in the units the stalk step eta_A = hidden_lr / M acts on.
-
-THE STALK PROBLEM. On the path network with edges e = 0..K (ReLU source maps except the
-last, affine; identity targets), a_0 = x, a_{K+1} = y pinned, res_e = a_{e+1} - F_e(a_e)
-and Psi = 1/2 sum_e ||res_e||^2. With J_j = D_j W_j (D_K = I),
-    dPsi/da_j = res_{j-1} - J_j^T res_j,   H_jj = I + J_j^T J_j,   H_{j,j+1} = -J_j^T,
-exact inside a ReLU cell. 1H: A* in closed form. 2H: A* by `descend` -- per-pattern
-gradient descent at step 0.9 * 2 / lam_max of the current cell, refreshed every 100
-iterations, a step that raises a pattern's energy rejected and that pattern's step halved
-until the next refresh; a pattern stops at ||grad|| <= 1e-10, when its energy fell by less
-than 1e-12 over 1000 iterations (a minimum on a ReLU kink), or at 10000 iterations; every
-1000 iterations the still-active patterns near a kink get an exact active-set step on their
-kink face (`face_polish`), kept only where it lowers the energy. The probe solves from A_k
-and from the forward pass in one batch and reports the gap from A_k.
+A* is the exact minimizer at 1H and, at 2H, the local minimum `descend` reaches from A_k.
 """
 
 from __future__ import annotations
@@ -51,36 +37,38 @@ from . import protocol as P
 ARC = "regression"
 STEPS, EVERY = P.ARCS[ARC]["steps"], P.ARCS[ARC]["every"]
 BANDS = P.ARCS[ARC]["bands"]
-HD = tuple(P.ARCS[ARC]["archs"]["2H"][0][1:-1])     # the 2H hidden widths (10, 8)
+DIMS1 = P.ARCS[ARC]["archs"]["1H"][0]
+DIMS2 = P.ARCS[ARC]["archs"]["2H"][0]
+HD = tuple(DIMS2[1:-1])                 # the 2H hidden widths (10, 8)
 
 TOL, CAP, REFRESH = 1e-10, 10_000, 100
 STALL_WINDOW, STALL_DROP = 1000, 1e-12
 KINK_THR = 1e-4             # units this close to their kink join the face of a polish
 POLISH_ROUNDS = 20
-NORM_WINDOW_START = 10000   # the norms' growth window is [10000, STEPS]
 MAX_NEWTON = 100
+FACE_TOL = 1e-12            # exact_solve: units this close to their kink start on it
 SIDE_TOL = 1e-12            # multiplier tolerance when deciding to release a kink unit
+N_CKPTS = 60
+CAPTURE = (10000, STEPS)    # steps whose norms, maps and unit states are kept
 
 
-def _checkpoints(target=60):
-    """~`target` unique log-spaced integers in [1, STEPS], STEPS included."""
-    n = target
+def _checkpoints():
+    """N_CKPTS distinct log-spaced integer steps in [1, STEPS], STEPS included."""
+    n = N_CKPTS
     while True:
         ck = sorted({int(round(v)) for v in np.logspace(0, math.log10(STEPS), n)})
-        if len(ck) >= target:
+        if len(ck) >= N_CKPTS:
             return ck
         n += 1
 
 
 CKPTS = _checkpoints()
-CKPT_SET = set(CKPTS)
-NORM_STEPS = CKPT_SET | {NORM_WINDOW_START}
 
 
-def eta_A(arch, method):
-    """The per-pattern stalk step of a shipped cell."""
-    dims, dt = P.ARCS[ARC]["archs"][arch]
-    return P.absolute_rates(dt, *P.SHIPPED[ARC][arch][method])[0]
+def rates(arch, method):
+    """(eta_A, map learning rate) of the paper's cell of `method`."""
+    dt = P.ARCS[ARC]["archs"][arch][1]
+    return P.absolute_rates(dt, *P.PAPER[ARC][arch][method])
 
 
 # ------------------------------------------------------- the stalk problem, explicitly
@@ -119,6 +107,7 @@ def _parts(Ws, X, Y, Aflat, dims, off=None):
 
 
 def energy_grad(Ws, X, Y, Aflat, dims, off=None):
+    """(Psi per pattern (M,), its gradient in the hidden stalks (M, n))."""
     res, masks = _parts(Ws, X, Y, Aflat, dims, off)
     E = 0.5 * sum((r ** 2).sum(-1) for r in res)
     g = [res[j - 1] - (masks[j] * res[j]) @ Ws[j][0] for j in range(1, len(Ws))]
@@ -144,8 +133,8 @@ def hessian(Ws, X, Y, Aflat, dims, off=None):
 
 
 def top_eig(Hm):
-    lam, V = torch.linalg.eigh(Hm)
-    return lam[:, -1], V[:, :, -1]
+    """The largest eigenvalue of each matrix of Hm (M, n, n), (M,)."""
+    return torch.linalg.eigh(Hm)[0][:, -1]
 
 
 def forward_state(Ws, X):
@@ -165,7 +154,7 @@ def closed_form_1h(Ws, X, Y):
 
 
 def kink_margin(Ws, Aflat, dims):
-    """Per pattern, min |pre-activation| over the ReLUs that read a FREE stalk (inf at 1H)."""
+    """Per pattern, min |pre-activation| over the ReLUs that read a free stalk (inf at 1H)."""
     a = _split(Aflat, dims)
     z = [a[j - 1] @ Ws[j][0].T + Ws[j][1] for j in range(1, len(Ws) - 1)]
     if not z:
@@ -173,19 +162,18 @@ def kink_margin(Ws, Aflat, dims):
     return torch.cat(z, dim=-1).abs().min(-1).values
 
 
-def _face_step(Ws, x, y, A, dims, thr):
-    """One active-set step for ONE pattern: Newton on the current kink face, stopped at the
+def _face_step(Ws, x, y, A, dims):
+    """One active-set step for one pattern: Newton on the current kink face, stopped at the
     first new kink it would cross. Returns (A', crossed?) or (None, False) if singular.
 
-    S = units within `thr` of their kink. On {z_S = 0} relu(z_S) = 0 from either side, so
-    with those units forced off and every other unit in its current cell the energy is an
-    exact quadratic under linear constraints, and one KKT solve gives its minimizer. The
-    segment towards it stays inside that piece until some unit outside S changes sign, so
-    stopping there makes the step an exact descent and lands that unit on its kink.
+    S = units within KINK_THR of their kink. On {z_S = 0} relu(z_S) = 0 from either side,
+    so with those units forced off and every other unit in its current cell the energy is
+    a quadratic under linear constraints, minimized by one KKT solve; the step stops where
+    a unit outside S would change sign.
     """
     a = _split(A[None], dims)
     zs = [(a[j - 1] @ Ws[j][0].T + Ws[j][1])[0] for j in range(1, len(Ws) - 1)]
-    off = [(z.abs() < thr)[None] for z in zs]
+    off = [(z.abs() < KINK_THR)[None] for z in zs]
     _, g = energy_grad(Ws, x, y, A[None], dims, off)
     Hm = hessian(Ws, x, y, A[None], dims, off)[0]
     cut = np.concatenate([[0], np.cumsum(dims)])
@@ -219,22 +207,19 @@ def _face_step(Ws, x, y, A, dims, thr):
     return A + tau * step, tau < 1.0
 
 
-def face_polish(Ws, X, Y, Acur, E, dims, which, thr=KINK_THR, rounds=POLISH_ROUNDS):
-    """Active-set descent on the kink faces, for the patterns in `which` near a kink.
-
-    Up to `rounds` `_face_step`s per pattern, each kept only where the TRUE energy drops,
-    stopping once a step reaches its face minimizer without crossing a new kink.
-    Returns (A, E, number of patterns improved).
-    """
-    near = kink_margin(Ws, Acur, dims) < thr
+def face_polish(Ws, X, Y, Acur, E, dims, which):
+    """Active-set descent on the kink faces, for the patterns in `which` near a kink: up to
+    POLISH_ROUNDS `_face_step`s per pattern, each kept only where the energy drops, stopping
+    once a step reaches its face minimizer. Returns (A, E, number of patterns improved)."""
+    near = kink_margin(Ws, Acur, dims) < KINK_THR
     idx = torch.nonzero(which & near).flatten().tolist()
     Acur, E = Acur.clone(), E.clone()
     improved = 0
     for i in idx:
         x, y = X[i:i + 1], Y[i:i + 1]
         A, Ei, moved = Acur[i], E[i], False
-        for _ in range(rounds):
-            cand, crossed = _face_step(Ws, x, y, A, dims, thr)
+        for _ in range(POLISH_ROUNDS):
+            cand, crossed = _face_step(Ws, x, y, A, dims)
             if cand is None:
                 break
             Ec, _ = energy_grad(Ws, x, y, cand[None], dims)
@@ -249,24 +234,24 @@ def face_polish(Ws, X, Y, Acur, E, dims, which, thr=KINK_THR, rounds=POLISH_ROUN
     return Acur, E, improved
 
 
-def descend(Ws, X, Y, A0, dims, tol=TOL, cap=CAP, refresh=REFRESH, window=STALL_WINDOW,
-            stall=STALL_DROP):
-    """Per-pattern GD on the stalks alone, maps frozen, X and Y pinned (see the module
-    docstring for the step, stopping and polish rules).
+def descend(Ws, X, Y, A0, dims):
+    """Gradient descent on the hidden stalks, per pattern, maps frozen and X, Y pinned.
+    Returns (A, E): where each pattern stopped, and its energy.
 
-    Returns (A, E, |grad|, iterations, status, patterns polished, last_drop): status 0 =
-    gradient tolerance, 1 = stalled, 2 = at the cap; last_drop = a capped pattern's energy
-    drop over its last window.
+    Each pattern steps at 0.9 * 2 / lam_max of its current cell, refreshed every REFRESH
+    iterations; a step that raises its energy is rejected and its step halved until the next
+    refresh. A pattern stops at ||grad|| <= TOL, when its energy falls by less than
+    STALL_DROP over STALL_WINDOW iterations (a minimum on a ReLU kink), or at CAP iterations.
+    Every STALL_WINDOW iterations the patterns still moving get `face_polish` (2H only).
     """
     Acur = A0.clone()
     E, g = energy_grad(Ws, X, Y, Acur, dims)
-    status = torch.where(g.norm(dim=-1) <= tol, 0, -1)
-    E_then, last_drop = E.clone(), torch.zeros_like(E)
-    it, polished = 0, 0
-    while bool((status < 0).any()) and it < cap:
-        active = status < 0
-        if it % refresh == 0:
-            eta = 1.8 / top_eig(hessian(Ws, X, Y, Acur, dims))[0]
+    active = ~(g.norm(dim=-1) <= TOL)
+    E_then = E.clone()
+    it = 0
+    while bool(active.any()) and it < CAP:
+        if it % REFRESH == 0:
+            eta = 1.8 / top_eig(hessian(Ws, X, Y, Acur, dims))
         An = Acur - (eta * active)[:, None] * g
         En, gn = energy_grad(Ws, X, Y, An, dims)
         rise = active & (En > E + 1e-12 * E.abs())
@@ -276,19 +261,16 @@ def descend(Ws, X, Y, A0, dims, tol=TOL, cap=CAP, refresh=REFRESH, window=STALL_
         g = torch.where(ok[:, None], gn, g)
         eta = torch.where(rise, eta / 2, eta)
         it += 1
-        status = torch.where(active & (g.norm(dim=-1) <= tol), 0, status)
-        if it % window == 0:
+        active = active & ~(g.norm(dim=-1) <= TOL)
+        if it % STALL_WINDOW == 0:
             if len(Ws) > 2:
-                Acur, E, n_acc = face_polish(Ws, X, Y, Acur, E, dims, status < 0)
+                Acur, E, n_acc = face_polish(Ws, X, Y, Acur, E, dims, active)
                 if n_acc:
-                    polished += n_acc
                     _, g = energy_grad(Ws, X, Y, Acur, dims)
-                    status = torch.where((status < 0) & (g.norm(dim=-1) <= tol), 0, status)
-            last_drop = torch.where(status < 0, E_then - E, last_drop)
-            status = torch.where((status < 0) & (E_then - E < stall), 1, status)
+                    active = active & ~(g.norm(dim=-1) <= TOL)
+            active = active & ~(E_then - E < STALL_DROP)
             E_then = E.clone()
-    status = torch.where(status < 0, 2, status)
-    return Acur, E, g.norm(dim=-1), it, status, polished, last_drop
+    return Acur, E
 
 
 # ---------------------------------------------------------------- the 2H exact solver
@@ -315,32 +297,32 @@ def _pieces(Ws, X, Y, Aflat, on):
 
 
 @torch.no_grad()
-def exact_solve(Ws, X, Y, A0, face_tol=1e-12, max_iter=MAX_NEWTON):
+def exact_solve(Ws, X, Y, A0):
     """Active-set Newton on the 2H stalk energy, per pattern.
 
     The energy is piecewise quadratic, the piece fixed by the signs of the second layer's
     pre-activations z = W2 a1 + b2. Each pattern keeps a set S of units held on their kink
-    (z_i = 0, relu = 0 from either side) and a side for every other unit, solves the
-    equality-constrained quadratic of that piece exactly (one batched KKT solve), stops at
-    the first unit that would cross its kink (which then joins S), and at a piece's
-    minimizer releases a unit of S if a first-order move into either side lowers the
-    energy. It ends where no such move exists, a local minimum. A pattern that has not
-    ended after `max_iter` iterations finishes under `descend` (counted).
+    (z_i = 0) and a side for every other unit, solves the equality-constrained quadratic of
+    that piece (one batched KKT solve), stops at the first unit that would cross its kink
+    (which then joins S), and at a piece's minimizer releases a unit of S if a first-order
+    move into either side lowers the energy. It ends where no such move exists, a local
+    minimum. A pattern that has not ended after MAX_NEWTON iterations finishes under
+    `descend`.
 
     Returns (A, E, iterations per pattern, on-kink mask = S nonempty at the end,
-    number of patterns finished by the fallback descent)."""
+    number of patterns finished by `descend`)."""
     (_, _), (W2, b2), _ = Ws
     M, n = A0.shape
     k = HD[1]
     Aflat = A0.clone()
     z = Aflat[:, :HD[0]] @ W2.T + b2
-    S = z.abs() < face_tol
+    S = z.abs() < FACE_TOL
     side = z > 0
     done = torch.zeros(M, dtype=torch.bool)
     iters = torch.zeros(M, dtype=torch.long)
     C = torch.zeros(k, n, dtype=A0.dtype)
     C[:, :HD[0]] = W2
-    for _ in range(max_iter):
+    for _ in range(MAX_NEWTON):
         act = ~done
         if not bool(act.any()):
             break
@@ -387,8 +369,7 @@ def exact_solve(Ws, X, Y, A0, face_tol=1e-12, max_iter=MAX_NEWTON):
     fallback = int((~done).sum())
     if fallback:
         r = torch.nonzero(~done).flatten()
-        Ar = descend(Ws, X[r], Y[r], Aflat[r], HD)[0]
-        Aflat[r] = Ar
+        Aflat[r] = descend(Ws, X[r], Y[r], Aflat[r], HD)[0]
         z = Aflat[:, :HD[0]] @ W2.T + b2
         S[r] = z[r].abs() < 1e-8
     E, _ = energy_grad(Ws, X, Y, Aflat, HD)
@@ -402,28 +383,19 @@ def _mm(v):
     return float(v.median()), float(v.max())
 
 
-def layer_norms(sh):
-    """{metric: value}: ||W_l||^2 and ||b_l||^2 per layer l = 1..L, and the balances
-    ||(W_l, b_l)||^2 - ||W_{l+1}||^2 for l = 1..L-1."""
-    out, Ws = {}, maps(sh)
-    for l, (W, b) in enumerate(Ws, start=1):
-        out[f"W{l}_sq"], out[f"b{l}_sq"] = float((W ** 2).sum()), float((b ** 2).sum())
-    for l in range(1, len(Ws)):
-        out[f"bal{l}{l + 1}"] = out[f"W{l}_sq"] + out[f"b{l}_sq"] - out[f"W{l + 1}_sq"]
-    return out
+def weight_norms(sh):
+    """[(f"W{l}_sq", ||W_l||^2)] for the layers l >= 2."""
+    return [(f"W{l}_sq", float((W ** 2).sum())) for l, (W, _) in enumerate(maps(sh), start=1)
+            if l >= 2]
 
 
 class Probe:
-    """A `before_map_step` hook: per-checkpoint rows [k, metric, median, max] over patterns.
+    """A `before_map_step` hook: rows [k, metric, median, max over the training patterns] at
+    the outer steps `steps`. 1H: energy, lam_max, ratio = lam_max * eta_A / 2,
+    gap = Psi(A_k) - Psi(A*), W2_sq and balance = ||(W1, b1)||^2 - ||W2||^2. 2H: energy,
+    lam_max, ratio and gap_Ak = Psi(A_k) - Psi(A*)."""
 
-    Rows at 1H: energy, lam_max, ratio = lam_max * eta_A / 2, gap = Psi(A_k) - Psi(A*),
-    dist = ||A_k - A*||, W2_sq, balance = ||(W1, b1)||^2 - ||W2||^2. At 2H: energy,
-    lam_max, ratio, the gap and distance from both starts (gap_Ak, gap_fwd, dist_Ak,
-    dist_fwd), starts_dE / starts_agree / starts_dA, and the solve counts (stalled,
-    stalled_on_kink, unconverged, solve_iters, polished, cap_last_drop).
-    """
-
-    def __init__(self, depth, eta, X, Y, steps=CKPT_SET):
+    def __init__(self, depth, eta, X, Y, steps=CKPTS):
         self.depth, self.eta, self.X, self.Y = depth, eta, X, Y
         self.steps = set(steps)
         self.sheaf, self.rows, self.k = None, [], 0
@@ -443,85 +415,59 @@ class Probe:
         Ws, X, Y, dims = maps(self.sheaf), self.X, self.Y, self.dims
         E_k, _ = energy_grad(Ws, X, Y, A_k, dims)
         self.row("energy", *_mm(E_k))
-        lam, _ = top_eig(hessian(Ws, X, Y, A_k, dims))
+        lam = top_eig(hessian(Ws, X, Y, A_k, dims))
         self.row("lam_max", *_mm(lam))
         self.row("ratio", *_mm(lam * self.eta / 2))
         if self.depth == "1H":
-            A_star = closed_form_1h(Ws, X, Y)
-            E_star, _ = energy_grad(Ws, X, Y, A_star, dims)
+            E_star, _ = energy_grad(Ws, X, Y, closed_form_1h(Ws, X, Y), dims)
             self.row("gap", *_mm(E_k - E_star))
-            self.row("dist", *_mm((A_k - A_star).norm(dim=-1)))
             (W1, b1), (W2, _) = Ws
             w2 = float((W2 ** 2).sum())
             self.row("W2_sq", w2)
             self.row("balance", float((W1 ** 2).sum() + (b1 ** 2).sum()) - w2)
         else:
-            M = A_k.shape[0]
-            A0 = torch.cat([A_k, forward_state(Ws, X)])
-            XX, YY = torch.cat([X, X]), torch.cat([Y, Y])
-            A_s, E_s, _, it, stat, n_pol, drop = descend(Ws, XX, YY, A0, dims)
-            on_kink = kink_margin(Ws, A_s, dims) < 1e-8
-            Ea, Ef = E_s[:M], E_s[M:]
-            self.row("gap_Ak", *_mm(E_k - Ea))
-            self.row("gap_fwd", *_mm(E_k - Ef))
-            self.row("dist_Ak", *_mm((A_k - A_s[:M]).norm(dim=-1)))
-            self.row("dist_fwd", *_mm((A_k - A_s[M:]).norm(dim=-1)))
-            dE = (Ea - Ef).abs()
-            self.row("starts_dE", *_mm(dE))
-            self.row("starts_agree", float((dE <= 1e-9 + 1e-6 * Ea.abs()).double().mean()))
-            self.row("starts_dA", *_mm((A_s[:M] - A_s[M:]).norm(dim=-1)))
-            # counts over the 2M pattern-solves (both starts)
-            self.row("stalled", float((stat == 1).sum()))
-            self.row("stalled_on_kink", float(((stat == 1) & on_kink).sum()))
-            self.row("unconverged", float((stat == 2).sum()))
-            self.row("solve_iters", float(it))
-            self.row("polished", float(n_pol))
-            capped = stat == 2
-            self.row("cap_last_drop", float(drop[capped].max()) if capped.any() else 0.0)
+            _, E_star = descend(Ws, X, Y, A_k, dims)
+            self.row("gap_Ak", *_mm(E_k - E_star))
 
 
 class NormProbe(Probe):
-    """A `before_map_step` hook logging `layer_norms` at the checkpoints and at k = 10000."""
+    """A `before_map_step` hook logging `weight_norms` at CAPTURE."""
 
-    def __init__(self, depth, eta, X, Y, steps=NORM_STEPS):
-        super().__init__(depth, eta, X, Y, steps)
+    def __init__(self, depth, eta, X, Y):
+        super().__init__(depth, eta, X, Y, CAPTURE)
 
     def checkpoint(self, A_k):
-        for metric, v in layer_norms(self.sheaf).items():
+        for metric, v in weight_norms(self.sheaf):
             self.row(metric, v)
 
 
 # ----------------------------------------------------------------- joint-diffusion runs
 
-def joint_run(arch, method, seed, *, map_optimizer=None, map_hparams=None,
-              update="sequential", hook=None, steps=STEPS, every=EVERY):
-    """One regression run at the shipped cell of `method`, as the sweep runs it, returning
-    the sweep's record fields. `map_optimizer` / `map_hparams` replace the method's map
-    optimizer (same rates), `update` and `hook` reach train_joint."""
+def joint_run(arch, method, seed, *, map_optimizer=None, update="sequential", hook=None):
+    """One regression run at the paper's cell of `method`, as the sweep runs it: the fields
+    of `arcs.outcome` plus baseline, score and seconds. `map_optimizer` replaces the
+    method's map optimizer (same rates and hyperparameters); `update` and `hook` reach
+    train_joint."""
     from sheaf.network import train_curve
-    dims, dt = P.ARCS[ARC]["archs"][arch]
-    stalk, map_lr = P.absolute_rates(dt, *P.SHIPPED[ARC][arch][method])
+    dims = P.ARCS[ARC]["archs"][arch][0]
+    stalk, map_lr = rates(arch, method)
     train_test, _ = A.data(ARC)
     M = train_test[0].shape[0]
     t0 = time.perf_counter()
-    _, hist = train_curve(dims, steps, train_test, hidden_optimizer="gd",
+    _, hist = train_curve(dims, STEPS, train_test, hidden_optimizer="gd",
                           hidden_lr=stalk * M, map_optimizer=map_optimizer or method,
-                          map_lr=map_lr,
-                          map_hparams=P.MAP_HPARAMS[method] if map_hparams is None
-                          else map_hparams,
-                          seed=seed, every=every, update=update, before_map_step=hook)
-    rec = {"status": A._status(hist, ("train", "test")), "step": hist["step"],
-           "train": A._r6(hist["train"][-1]), "test": A._r6(hist["test"][-1]),
-           **A._curves(hist, ("train", "test")),
-           "baseline": A._r6(float(train_test[1].var(unbiased=False).item())),
-           "seconds": A._r6(time.perf_counter() - t0)}
+                          map_lr=map_lr, map_hparams=P.MAP_HPARAMS[method], seed=seed,
+                          every=EVERY, update=update, before_map_step=hook)
+    rec = A.outcome(hist)
+    rec["baseline"] = A.r6(float(train_test[1].var(unbiased=False).item()))
     rec["score"] = rec["test"]
+    rec["seconds"] = A.r6(time.perf_counter() - t0)
     return rec
 
 
 def sweep_key(arch, method, seed):
-    """The sweep's key of the shipped run of `method` (the variant runs reuse its cell)."""
-    cell = P.SHIPPED[ARC][arch]["adam" if method == "adam_nobc" else method]
+    """The sweep's key of the recorded run of `method` (the variant runs reuse its cell)."""
+    cell = P.PAPER[ARC][arch]["adam" if method == "adam_nobc" else method]
     return A.key(A.job(ARC, arch, method, *cell, seed))
 
 
@@ -531,8 +477,8 @@ def variant_key(j):
 
 
 def variant_job(j):
-    """Worker: E1 = Adam on the maps without bias correction ("adam_nobc", the shipped Adam
-    cell and constants); E2 = the simultaneous update at a shipped cell."""
+    """Worker: E1 = Adam on the maps without bias correction ("adam_nobc", at the Adam cell
+    and constants); E2 = the simultaneous update at the paper's cell."""
     exp, arch, method, seed = j
     if exp == "e1":
         rec = joint_run(arch, "adam", seed, map_optimizer="adam_nobc")
@@ -552,52 +498,60 @@ def norms_key(j):
     return f"norms|v2|{sweep_key(arch, method, seed)}"
 
 
-def probe_job(j, probe_cls=Probe, steps=None, key=gap_key):
-    """Worker: one shipped run under a probe. Returns the record with the probe's rows."""
+def probe_job(j, probe_cls=Probe, key=gap_key, steps=None):
+    """Worker: one run at the paper's cell under a probe; the record holds its rows. `steps`
+    replaces the probe's own steps."""
     arch, method, seed = j
     train_test, _ = A.data(ARC)
-    kw = {} if steps is None else {"steps": steps}
-    probe = probe_cls(arch, eta_A(arch, method), train_test[0], train_test[1], **kw)
+    eta = rates(arch, method)[0]
+    probe = probe_cls(arch, eta, train_test[0], train_test[1])
+    if steps is not None:
+        probe.steps = set(steps)
     rec = joint_run(arch, method, seed, hook=probe)
-    return {"key": key(j), "depth": arch, "optimizer": method, "seed": seed,
-            "eta_A": eta_A(arch, method), "status": rec["status"], "train": rec["train"],
-            "test": rec["test"], "seconds": rec["seconds"], "rows": probe.rows}
+    return {"key": key(j), "depth": arch, "optimizer": method, "seed": seed, "eta_A": eta,
+            "status": rec["status"], "train": rec["train"], "test": rec["test"],
+            "seconds": rec["seconds"], "rows": probe.rows}
 
 
 def norms_job(j):
     return probe_job(j, NormProbe, key=norms_key)
 
 
+def lagnorms_key(j):
+    method, seed = j
+    return f"lagnorms|v1|{method}|{seed}"
+
+
+def lagnorms_job(j):
+    """Worker: one 1H run at the paper's cell under NormProbe (the norms of the lagged arm)."""
+    method, seed = j
+    rec = probe_job(("1H", method, seed), NormProbe, key=lambda _: lagnorms_key(j))
+    rec["norms"] = rec.pop("rows")
+    return rec
+
+
 # --------------------------------------------------------------- the relaxed 1H arm
 
-DIMS1, DT1 = P.ARCS[ARC]["archs"]["1H"]
-DIMS2, DT2 = P.ARCS[ARC]["archs"]["2H"]
 MULTS = (0.1, 1 / 3, 1.0, 3.0, 10.0)
 MAX_EXTEND = 3
-CAPTURE = (NORM_WINDOW_START, STEPS)        # steps whose maps and unit states are kept
 
 
-def shipped_lr(arch, method):
-    dims, dt = P.ARCS[ARC]["archs"][arch]
-    return P.absolute_rates(dt, *P.SHIPPED[ARC][arch][method])[1]
-
-
-def relaxed_curve(method, map_lr, seed, steps=STEPS, every=EVERY, on_ckpt=None):
-    """Train [2,30,1] by relaxed activations; (sheaf, hist) shaped like
-    network.train_curve's, plus `norms` = [step, metric, value] rows at NORM_STEPS
-    (theta_{k-1}, the maps the k-th map step differentiates)."""
+def relaxed_curve(method, map_lr, seed, on_capture=None):
+    """Train [2,30,1] by relaxed activations; (sheaf, hist) shaped like network.train_curve's,
+    plus `norms` = [step, metric, value] rows at CAPTURE, taken at theta_{k-1} (the maps the
+    k-th map step differentiates), where on_capture(k, sheaf) is also called."""
     from sheaf.dynamics import make_optimizer
     from sheaf.network import feedforward_sheaf, forward, mse, supervised_state
     (Xa, Ya, Xb, Yb), _ = A.data(ARC)
     torch.manual_seed(seed)
     sh = feedforward_sheaf(DIMS1)
     params = [p for p in sh.parameters() if p.requires_grad]
-    opt = make_optimizer(params, method, map_lr, weight_decay=0.0, **P.MAP_HPARAMS[method])
+    opt = make_optimizer(params, method, map_lr, **P.MAP_HPARAMS[method])
     hist = {"step": [], "train": [], "test": []}
     norms = []
 
     def sample(k):
-        if k % every and k != steps:
+        if k % EVERY and k != STEPS:
             return
         with torch.no_grad():
             hist["step"].append(k)
@@ -605,20 +559,20 @@ def relaxed_curve(method, map_lr, seed, steps=STEPS, every=EVERY, on_ckpt=None):
             hist["test"].append(mse(forward(sh, Xb), Yb).item())
 
     sample(0)
-    for k in range(1, steps + 1):
+    for k in range(1, STEPS + 1):
         with torch.no_grad():
             a = closed_form_1h(maps(sh), Xa, Ya)
-            if k in NORM_STEPS:
-                norms += [[k, m, v] for m, v in layer_norms(sh).items()]
-                if on_ckpt is not None:
-                    on_ckpt(k, sh)
+            if k in CAPTURE:
+                norms += [[k, m, v] for m, v in weight_norms(sh)]
+                if on_capture is not None:
+                    on_capture(k, sh)
         opt.zero_grad()
         loss = sh.energy(supervised_state(sh, Xa, Ya, hidden=[a])).mean()
         loss.backward()
         opt.step()
         sample(k)
         if not math.isfinite(hist["train"][-1]) or not math.isfinite(loss.item()):
-            hist["train"].append(float("nan"))      # make the failure visible to _status
+            hist["train"].append(float("nan"))      # make the failure visible to the status
             break
     hist["norms"] = norms
     return sh, hist
@@ -630,11 +584,9 @@ def relaxed1_key(j):
 
 
 def _capture_1h(maps_, units, Xa, Xb):
-    """on_ckpt for the 1H report runs: the maps and each hidden unit's |v_i| = |W2[i]| and
-    whether it is dead (pre-activation <= 0 on every training / test input)."""
+    """on_capture for the 1H report runs: the maps and each hidden unit's |v_i| = |W2[i]|
+    and whether it is dead (pre-activation <= 0 on every training / test input)."""
     def on(k, sh):
-        if k not in CAPTURE:
-            return
         l1, l2 = sh.source_maps[0].layers[0], sh.source_maps[1].layers[0]
         W1, b1, W2 = l1.weight, l1.bias, l2.weight
         maps_[str(k)] = {"W1": W1.tolist(), "b1": b1.tolist(), "W2": W2[0].tolist(),
@@ -646,41 +598,27 @@ def _capture_1h(maps_, units, Xa, Xb):
 
 
 def relaxed1_job(j, *, capture=False):
-    """Worker: one relaxed 1H run at `mult` x the shipped map rate. With `capture`, the
-    record also holds the maps and unit states at k = 10000 and 20000."""
+    """Worker: one relaxed 1H run at `mult` x the paper's map rate. With `capture`, the
+    record also holds the maps and unit states at CAPTURE."""
     method, mult, seed = j
-    lr = mult * shipped_lr("1H", method)
+    lr = mult * rates("1H", method)[1]
     (Xa, Ya, Xb, _), _ = A.data(ARC)
     maps_, units = {}, []
     t0 = time.perf_counter()
     _, hist = relaxed_curve(method, lr, seed,
-                            on_ckpt=_capture_1h(maps_, units, Xa, Xb) if capture else None)
+                            on_capture=_capture_1h(maps_, units, Xa, Xb) if capture else None)
     rec = {"key": relaxed1_key(j), "arch": "1H", "optimizer": method, "mult": mult,
-           "map_lr": lr, "seed": seed, "status": A._status(hist, ("train", "test")),
-           "step": hist["step"], "train": A._r6(hist["train"][-1]),
-           "test": A._r6(hist["test"][-1]), **A._curves(hist, ("train", "test")),
-           "baseline": A._r6(float(Ya.var(unbiased=False).item())),
-           "norms": hist["norms"], "seconds": A._r6(time.perf_counter() - t0)}
+           "map_lr": lr, "seed": seed, **A.outcome(hist),
+           "baseline": A.r6(float(Ya.var(unbiased=False).item())), "norms": hist["norms"]}
     rec["score"] = rec["test"]
     if capture:
         rec["maps"], rec["units"] = maps_, units
+    rec["seconds"] = A.r6(time.perf_counter() - t0)
     return rec
 
 
 def relaxed1_report_job(j):
     return relaxed1_job(j, capture=True)
-
-
-def lagnorms_key(j):
-    method, seed = j
-    return f"lagnorms|v1|{method}|{seed}"
-
-
-def lagnorms_job(j):
-    """Worker: one shipped 1H run under NormProbe (the norms of the lagged arm)."""
-    method, seed = j
-    rec = probe_job(("1H", method, seed), NormProbe, key=lambda _: lagnorms_key(j))
-    return {**rec, "norms": rec.pop("rows")}
 
 
 # --------------------------------------------------------------- the relaxed 2H arm
@@ -694,19 +632,20 @@ def unit_stats_2h(sh, Xtr, Xte):
         h1 = torch.relu(X @ W1.T + b1)
         return ((h1 @ W2.T + b2) <= 0).all(dim=0)
     return {"u": torch.cat([W2, b2[:, None]], 1).norm(dim=1).tolist(),
-            "v": W3[0].abs().tolist(), "dead": dead(Xtr).tolist(), "dead_test": dead(Xte).tolist()}
+            "v": W3[0].abs().tolist(), "dead": dead(Xtr).tolist(),
+            "dead_test": dead(Xte).tolist()}
 
 
-def relaxed2_curve(method, map_lr, seed, steps=STEPS, every=EVERY):
+def relaxed2_curve(method, map_lr, seed, steps=STEPS):
     """Train [2,10,8,1] by relaxed activations (`exact_solve` before every map step);
-    hist also holds `norms` and `units` at NORM_STEPS and the solver's statistics."""
+    hist also holds `norms` and `units` at CAPTURE and the solver's statistics."""
     from sheaf.dynamics import make_optimizer
     from sheaf.network import feedforward_sheaf, forward, mse, supervised_state
     (Xa, Ya, Xb, Yb), _ = A.data(ARC)
     torch.manual_seed(seed)
     sh = feedforward_sheaf(DIMS2)
     params = [p for p in sh.parameters() if p.requires_grad]
-    opt = make_optimizer(params, method, map_lr, weight_decay=0.0, **P.MAP_HPARAMS[method])
+    opt = make_optimizer(params, method, map_lr, **P.MAP_HPARAMS[method])
     hist = {"step": [], "train": [], "test": []}
     norms, units = [], []
     it_hist = np.zeros(MAX_NEWTON + 2, dtype=np.int64)
@@ -714,7 +653,7 @@ def relaxed2_curve(method, map_lr, seed, steps=STEPS, every=EVERY):
     Aprev = None
 
     def sample(k):
-        if k % every and k != steps:
+        if k % EVERY and k != steps:
             return
         with torch.no_grad():
             hist["step"].append(k)
@@ -731,14 +670,15 @@ def relaxed2_curve(method, map_lr, seed, steps=STEPS, every=EVERY):
             n_kink += int(kink.sum())
             n_solves += len(kink)
             n_fallback += fb
-            if k in NORM_STEPS:
-                norms += [[k, m, v] for m, v in layer_norms(sh).items()]
+            if k in CAPTURE:
+                norms += [[k, m, v] for m, v in weight_norms(sh)]
                 units.append([k, unit_stats_2h(sh, Xa, Xb)])
         if not bool(torch.isfinite(Astar).all()):
             hist["train"].append(float("nan"))
             break
         opt.zero_grad()
-        loss = sh.energy(supervised_state(sh, Xa, Ya, hidden=list(torch.split(Astar, HD, -1)))).mean()
+        hidden = list(torch.split(Astar, HD, -1))
+        loss = sh.energy(supervised_state(sh, Xa, Ya, hidden=hidden)).mean()
         loss.backward()
         opt.step()
         Aprev = Astar
@@ -747,8 +687,9 @@ def relaxed2_curve(method, map_lr, seed, steps=STEPS, every=EVERY):
             break
     cum = np.cumsum(it_hist)
     median_it = int(np.searchsorted(cum, cum[-1] / 2)) if cum[-1] else None
+    mean_it = float((it_hist * np.arange(len(it_hist))).sum() / max(cum[-1], 1))
     hist.update(norms=norms, units=units,
-                solve={"median_iters": median_it, "mean_iters": float((it_hist * np.arange(len(it_hist))).sum() / max(cum[-1], 1)),
+                solve={"median_iters": median_it, "mean_iters": mean_it,
                        "kink_share": n_kink / max(n_solves, 1), "fallback": n_fallback,
                        "solves": n_solves})
     return sh, hist
@@ -760,20 +701,18 @@ def relaxed2_key(j):
 
 
 def relaxed2_job(j, steps=STEPS):
-    """Worker: one relaxed 2H run at `mult` x the shipped map rate."""
+    """Worker: one relaxed 2H run at `mult` x the paper's map rate."""
     method, mult, seed = j
-    lr = mult * shipped_lr("2H", method)
+    lr = mult * rates("2H", method)[1]
     (_, Ya, _, _), _ = A.data(ARC)
     t0 = time.perf_counter()
     _, hist = relaxed2_curve(method, lr, seed, steps=steps)
     rec = {"key": relaxed2_key(j), "arch": "2H", "optimizer": method, "mult": mult,
-           "map_lr": lr, "seed": seed, "status": A._status(hist, ("train", "test")),
-           "step": hist["step"], "train": A._r6(hist["train"][-1]),
-           "test": A._r6(hist["test"][-1]), **A._curves(hist, ("train", "test")),
-           "baseline": A._r6(float(Ya.var(unbiased=False).item())),
-           "norms": hist["norms"], "units": hist["units"], "solve": hist["solve"],
-           "seconds": A._r6(time.perf_counter() - t0)}
+           "map_lr": lr, "seed": seed, **A.outcome(hist),
+           "baseline": A.r6(float(Ya.var(unbiased=False).item())),
+           "norms": hist["norms"], "units": hist["units"], "solve": hist["solve"]}
     rec["score"] = rec["test"]
+    rec["seconds"] = A.r6(time.perf_counter() - t0)
     return rec
 
 
@@ -794,7 +733,7 @@ def grid(n_lo, n_hi):
 
 
 def _cells(have, key, method, grid_, seeds):
-    """{mult: median or None} -- None when any run on those seeds is unusable."""
+    """{mult: median or None} -- None when any run on those seeds is unusable or missing."""
     out = {}
     for g in grid_:
         vals, bad = H.cell(have, [(method, g, s) for s in seeds], key=key, field="score",
@@ -803,35 +742,33 @@ def _cells(have, key, method, grid_, seeds):
     return out
 
 
-def tune(run, key, methods=P.METHODS):
-    """The relaxed arm's map rate, per method, by the sweep's protocol.
+def tune(run, key):
+    """The map rate of a relaxed arm, per method: {method: {"grid", "mult", "screen_median",
+    "edge", "extensions"}}, `mult` a multiple of the paper's map rate.
 
-    The grid {1/10, 1/3, 1, 3, 10} x the shipped map rate runs on rank seed 100; the best
-    LADDER cells with no unusable run go on to all of 100-104 and are ordered by median;
-    every cell of that ladder runs on screen seeds 400-429 and is rejected on ANY unusable
-    run (non-finite, diverged, or collapsed = final train MSE >= Var(Y)); the best screen
-    median wins, subject to every run on seeds 42-44 being usable. A pick at an edge of its
-    grid extends the grid one half-decade in that direction and the selection reruns
-    (records are reused), up to MAX_EXTEND times.
+    Each round: the grid on rank seed 100; the best LADDER cells with no unusable run there
+    go on to all of 100-104, re-ordered by median and dropped on any unusable run; those run
+    on screen seeds 400-429, where a cell fails on any unusable run (failed, or collapsed:
+    final train MSE >= Var(Y)); the lowest screen median wins, ladder position breaking ties,
+    if every run on seeds 42-44 is usable, else the next. The grid starts at MULTS; a pick at
+    an end of it adds one half-decade beyond and the round repeats, at most MAX_EXTEND times.
 
-    `run(jobs, label)` returns the records keyed by `key` -- it runs whatever is missing,
-    or, to replay the selection from stored records, only looks them up.
+    `run(jobs, label)` returns the records keyed by `key`: it runs what is missing, or, to
+    replay the selection, only looks them up.
     """
     rank, screen, health = BANDS["rank"], BANDS["screen"], P.HEALTH_SEEDS
-    state = {m: {"n_lo": 0, "n_hi": 0, "done": False} for m in methods}
+    state = {m: {"n_lo": 0, "n_hi": 0, "done": False} for m in P.METHODS}
     picks = {}
     for _ in range(MAX_EXTEND + 1):
-        todo = [m for m in methods if not state[m]["done"]]
+        todo = [m for m in P.METHODS if not state[m]["done"]]
         if not todo:
             break
         grids = {m: grid(state[m]["n_lo"], state[m]["n_hi"]) for m in todo}
         have = run([(m, g, rank[0]) for m in todo for g in grids[m]], "rank grid")
-        ladders = {m: P.ladder(_cells(have, key, m, grids[m], rank[:1]), keep=P.LADDER)
-                   for m in todo}
+        ladders = {m: P.ladder(_cells(have, key, m, grids[m], rank[:1])) for m in todo}
         have = run([(m, g, s) for m in todo for g in ladders[m] for s in rank[1:]],
                    "rank runoff")
-        ladders = {m: P.ladder(_cells(have, key, m, ladders[m], rank), keep=P.LADDER)
-                   for m in todo}
+        ladders = {m: P.ladder(_cells(have, key, m, ladders[m], rank)) for m in todo}
         have = run([(m, g, s) for m in todo for g in ladders[m] for s in screen], "screen")
         for m in todo:
             sc = _cells(have, key, m, ladders[m], screen)

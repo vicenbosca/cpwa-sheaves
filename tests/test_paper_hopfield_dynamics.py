@@ -1,15 +1,11 @@
-"""Appendix E.3 and tab:hopfield-dynamics as printed in the paper, rebuilt from the shipped
-records."""
-
-import pathlib
-import sys
+"""Appendix E.3 and tab:hopfield-dynamics as printed in the paper, rebuilt from the records
+in data/."""
 
 import pytest
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "scripts"))
-import hopfield_dynamics as D                                  # noqa: E402
-from support.hopfield import flows as F                        # noqa: E402
+import hopfield_dynamics as D
+from support import harness as H
+from support.hopfield import flows as F
 
 OPTS = ("gd", "momentum", "rmsprop", "adam")
 
@@ -38,7 +34,7 @@ def R():
 
 
 def test_step_selection_replays_to_the_printed_steps():
-    have = D.records(D.DATA, "steps")
+    have = H.records(D.DATA, "steps")
     used, pk = D.replay_steps(have)
     assert used == set(have)                       # every recorded rung, and only those
     for s in OPTS:
